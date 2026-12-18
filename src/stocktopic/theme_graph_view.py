@@ -4,6 +4,8 @@ import re
 from collections import defaultdict
 from typing import Any
 
+from .board_gene import annotate
+
 SOURCE_LABELS = {
     "kpl": "开盘啦",
     "dc": "东方财富",
@@ -146,6 +148,7 @@ def build_theme_graph(
                     "source_count": len(member_sources),
                 }
             )
+        annotate(rendered_members)
         rendered_members.sort(
             key=lambda item: (
                 -int(item["source_count"]),

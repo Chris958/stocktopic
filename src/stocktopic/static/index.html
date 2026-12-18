@@ -13,7 +13,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="icon" href="/static/app-icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/app-icon-180.png">
-  <link rel="stylesheet" href="/static/style.css?v=0.14.0">
+  <link rel="stylesheet" href="/static/style.css?v=0.15.0">
   <link rel="stylesheet" href="/static/graph-nav.css?v=1">
   <link rel="stylesheet" href="/static/intelligence-panel.css?v=1">
 </head>
@@ -113,6 +113,22 @@
             <button id="leaderHistoryMore" class="filter-chip pressable" type="button" hidden>加载更早记录</button>
           </details>
         </section>
+        <details id="genePanel" class="leader-panel gene-panel">
+          <summary>重点观察 · 连板基因 <span id="geneSummary"></span></summary>
+          <p class="hint">2021.12.20 至 2026.12.18 曾连续收盘涨停至少 4 天。盘中每 5 分钟观察一次，今日提醒包含随后开板的股票。</p>
+          <div class="gene-controls">
+            <input id="geneQuery" type="search" placeholder="搜索股票名称或代码" aria-label="搜索重点观察股票">
+            <select id="geneScope" aria-label="筛选重点观察股票">
+              <option value="all">全部名单</option>
+              <option value="hits">今日已提醒</option>
+              <option value="eligible">当前行情池</option>
+              <option value="excluded">未在行情池</option>
+            </select>
+          </div>
+          <p id="geneStatus" class="hint" role="status"></p>
+          <ul id="geneList" class="gene-list"></ul>
+          <button id="geneMore" class="filter-chip pressable" type="button" hidden>显示更多</button>
+        </details>
         <div id="marketCyclePanel" hidden>
           <p class="section-kicker">市场周期跟踪</p>
           <p>持续记录市场共振与梯队变化，事件是否准入单独标示。本地早期观察不发送通知。</p>
@@ -140,9 +156,10 @@
       </section>
       <section id="alerts" class="view-panel" aria-label="预警">
         <div class="inline-action">
-          <p>飞书仅推送正式题材机会和高价值机会；风险、数据异常及早期观察仅在系统内展示。</p>
+          <p>连板基因股每天首次观察到封板时单独提醒，同日回封只记一次。</p>
           <button id="feishuTest" class="secondary-button pressable">测试飞书机器人</button>
         </div>
+        <label class="gene-filter"><input type="checkbox" id="onlyGene"> 仅看连板基因涨停</label>
         <div id="alertList" class="event-list"></div>
       </section>
       <section id="backtest" class="view-panel" aria-label="测试票池">
@@ -204,8 +221,9 @@
   </div>
 
   <div id="toast" role="status" aria-live="polite"><span id="toastIcon">✓</span><span id="toastText"></span></div>
-  <script src="/static/app.js?v=0.14.0" defer></script>
-  <script src="/static/leader-panel.js?v=0.14.0" defer></script>
+  <script src="/static/app.js?v=0.15.0" defer></script>
+  <script src="/static/board-gene.js?v=0.15.0" defer></script>
+  <script src="/static/leader-panel.js?v=0.15.0" defer></script>
   <script src="/static/intelligence-panel.js?v=3" defer></script>
 </body>
 </html>

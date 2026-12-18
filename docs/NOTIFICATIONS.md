@@ -3,11 +3,19 @@
 ## 触发范围
 
 - 本地2–3股`early_observation`继续保存、显示和计数，不创建`local_observation`预警，不发送通知。
-- 仅`formal_theme`（包括满足条件的重新入池）和`high_value_opportunity`推送飞书。
+- 飞书推送 `formal_theme`（含重新入池）、`high_value_opportunity` 和 `board_gene_limit_up`。
 - `early_watch_theme`、`high_risk`、数据故障及未知类别只保存系统预警，不请求飞书、不记发送失败；风险评分与网页提示继续保留。
 - 自动正式入池须当日至少4只实际涨停；3只涨停加1只炸板不会正式入池。
 - 通知统一由飞书自定义机器人发送；未配置飞书时仅保存业务预警，不回退企业微信。
 - 不补发旧预警；原去重及送达历史保留。手动“测试飞书机器人”仍可发送连接测试消息。
+
+## 重点观察 · 连板基因
+
+- `board_gene.csv` 固定收录 2021-12-20 至 2026-12-18 期间连续收盘涨停至少 4 天的 870 个主板代码。历史高度、日期沿用 [KK 资本历史复盘](https://keiicapital.cn/days/) 的归档口径，可能与公告口径有差异。名单不会自动滚动扩充。
+- 「发现」页可按代码或名称搜索，可查看今日预警及未在行情池的股票。预警时间以北京时间展示，实际送达状态在「预警」页查看。题材池、龙头候选的标志只表示命中名单，不参与准入或评分。
+- 沿用系统主板行情池，剔除 ST、退市整理和非活跃股票。开启 `TUSHARE_RT_K_ENABLED` 后，每 5 分钟在上午、下午交易时段核对最新成交价和当日官方涨停价。仅最高价触板、无成交、无有效涨停价、陈旧行情均不触发。
+- 股票无需进入题材池，首次采样封板即可单独提醒。两次采样间短暂封板后开板可能漏报。交易日 17:10 用当日收盘价补查，须有完整日行情及有效涨停价。启动回填不补历史提醒。
+- 预警按交易日和代码持久去重，回封、服务重启及收盘补查都不会重复创建。每只股票一条消息，复用现有飞书配置及发送失败记录。网页的今日预警数包含未送达的记录。
 
 ## Mac配置
 
@@ -34,7 +42,7 @@ FEISHU_BOT_SECRET=
 
 ## 送达与排错
 
-- `health.integrations.notification_channel=feishu`、`feishu_group_robot=true`表示已配置；`notification_policy=opportunities_only`表示机会推送策略。
+- `health.integrations.notification_channel=feishu`、`feishu_group_robot=true`表示已配置；`notification_policy=opportunities_and_board_gene_limit_up` 表示已启用重点观察股推送策略。
 - `latest_feishu_error`保存最近发送失败及处理建议；`last_feishu_success_at`保存最近接口成功时间。
 - 飞书业务`code=0`或旧协议`StatusCode=0`才标记成功，HTTP 200本身不算成功。
 - 关键词不匹配`19024`、IP白名单拒绝`19022`、签名错误`19021`及失效地址不盲目重试。

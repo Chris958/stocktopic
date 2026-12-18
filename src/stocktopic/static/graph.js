@@ -112,7 +112,7 @@ function renderMember(member) {
         ${member.source_count > 1 ? `<span class="badge cross">${member.source_count}源</span>` : ''}
       </div>
       ${meta ? `<div class="member-meta">${meta}</div>` : ''}
-      <div class="member-sources">${sources}</div>
+      <div class="member-sources">${member.board_gene_peak ? '<span class="badge cross">连板基因</span>' : ''}${sources}</div>
       ${reasons ? `<ul class="reason-list">${reasons}</ul>` : ''}
     </article>
   `;

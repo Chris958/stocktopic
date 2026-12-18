@@ -24,7 +24,7 @@ curl http://127.0.0.1:8765/health
 - KPL `pending_publication`：官方榜单次日06:00后更新前一交易日数据，当日不轮询榜单。次日06:10后独立补录最近两个已结束交易日，失败每30分钟重试，含周六；记录在`completed_sources:日期`及`reconcile_completed_sources`任务。该补录只修复证据，不调用历史AI、不补发机会通知。
 - `/api/v1/dashboard.market_cycles`：最多120个本地市场周期，保留最近10个观察日摘要。页面默认显示8个，可展开全部方向。`event_admission`单独标示准入，“数据待补”不能解释为退潮；归档方向再发酵可验证后重新入池。详见[周期修复说明](robot-cycle-repair.md)。
 - 正式题材按“大方向＋催化”维护，例如机器人是池名称、特斯拉产品进展是催化。归档继续跟踪，同一批旧数据不会立即撤销归档；次日或当日新增成员/封板形成四股再共振并验证通过，复用原ID恢复。每天五分钟采集后即可更新已存在方向的强势成员，不必等新建四票候选。详见[方向池说明](direction-pool.md)。
-- 本地`early_observation`：2–3股共振仅在网页展示，不创建预警、不发机器人通知。AI审查后的`early_watch`、正式题材、机会、风险和数据故障仍推送飞书。
+- 本地`early_observation`：2–3股共振仅在网页展示，不创建预警、不发机器人通知。正式题材、高价值机会和重点观察股涨停推送飞书。AI审查后的早期观察、风险和数据故障只在系统内展示。
 - `ai_usage.policy.discovery_research`记录当前研究预算；`negative_cache_recheck_minutes`与`negative_cache_max_extra_reviews_per_input`记录负面复核频率和单输入上限。`service_runs`的`discovery_ai_recheck`区分新催化复核与接口失败重试。
 - `admission_policy`：当前生效的共同事件4只强势股票、沪深主板涨停/炸板、两交易日回补、早期观察/正式题材、60交易日（约90自然日）和3日/30%准入口径。
 - `test_pool`：测试票池记录数量和最近一次Tushare正式日线同步任务。

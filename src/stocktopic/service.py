@@ -13,7 +13,7 @@ from datetime import datetime, time, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import __version__
+from . import __version__, board_gene
 from .ai import OpenAIThemeExplainer
 from .anomaly import AnomalyDetector
 from .backtest import PaperTradeTracker
@@ -82,6 +82,7 @@ class StockTopicService:
         self.market_cycles = MarketCycleTracker(self.database)
         self.direction_pool = ThemeDirectionPool(self.database)
         self.leaders = LeaderPool(self.database)
+        self._gene_delivery = ThreadPoolExecutor(max_workers=1, thread_name_prefix="board-gene")
         self._collector_lock = threading.Lock()
         self._discovery_lock = threading.Lock()
         self._ai_lock = threading.Lock()
@@ -975,6 +976,7 @@ class StockTopicService:
                     "last_fresh_quote_at", started.isoformat(timespec="seconds")
                 )
 
+                self._notify_board_genes(started, board_gene.realtime_hits(started, quotes, limits))
                 candidate_ids: list[int] = []
                 discovery_trade_date: str | None = None
                 if started.minute % self.settings.cluster_interval_minutes == 0:
@@ -1517,7 +1519,11 @@ class StockTopicService:
             ),
             reverse=True,
         )
-        stock_text = "、".join(f"{member['name']}({member['code']})" for member in members[:8])
+        stock_text = "、".join(
+            f"{m['name']}({m['code']})"
+            + ("[连板基因]" if m["code"] in board_gene.WATCHLIST else "")
+            for m in members[:8]
+        )
         leader_code = str(review.get("leader_candidate_code") or "")
         leader = next(
             (member for member in members if str(member.get("code")) == leader_code),
@@ -1609,6 +1615,41 @@ class StockTopicService:
             body="全市场累计成交量与成交额未变化，已熔断本周期机会信号。",
         )
 
+    def _notify_board_genes(self, now, hits, *, closing=False):
+        day = now.strftime("%Y%m%d")
+        observation = "收盘确认" if closing else f"{now:%H:%M} 采样封板"
+        try:
+            for code, name, price, pct in hits:
+                record = board_gene.WATCHLIST[code]
+                name = name or record["name"]
+                self._send_alert(
+                    dedupe_key=board_gene.prefix(day) + code,
+                    category=board_gene.CATEGORY,
+                    severity="high",
+                    title=f"【连板基因 · 涨停】{name}（{code}）",
+                    body=(
+                        f"{now:%Y-%m-%d} · {observation} · {price:.2f} 元（{pct:+.2f}%）\n"
+                        f"五年归档最高 {record['peak']} 连板 · {record['peak_date']}\n"
+                        f"重点观察 · {self.settings.public_base_url}"
+                    ),
+                    code=code,
+                )
+        except Exception:
+            logger.exception("Board gene alert collection failed")
+
+    def _scheduled_settlement(self, now):
+        # Only the scheduled same-day close may supplement missed intraday alerts.
+        self.refresh_test_pool_prices(now)
+        day = now.strftime("%Y%m%d")
+        if (now.hour != 17 or not self.settings.tushare_rt_k_enabled
+                or not self.database.calendar_status(day)):
+            return
+        if (self.database.get_metadata(f"daily_prices_synced:{day}") != "true"
+                and self.sync_daily_prices(day) < 2000):
+            return
+        self.data_readiness.ensure_limits(day, now)
+        self._notify_board_genes(now, board_gene.closing_hits(self.database, day), closing=True)
+
     def _send_alert(
         self,
         *,
@@ -1627,7 +1668,7 @@ class StockTopicService:
         )
         if alert_id is None:
             return
-        if category not in OPPORTUNITY_ALERT_CATEGORIES:
+        if category not in OPPORTUNITY_ALERT_CATEGORIES and category != board_gene.CATEGORY:
             self.database.set_metadata(f"alert_push_policy:{alert_id}", json.dumps({
                 "delivery": "local_only", "reason": "opportunities_only", "category": category,
             }))
@@ -1635,6 +1676,21 @@ class StockTopicService:
         self.database.set_metadata(f"alert_push_channel:{alert_id}", "feishu")
         if not self.notifier.enabled:
             return
+        if category == board_gene.CATEGORY:
+            self._gene_delivery.submit(self._deliver_gene, alert_id, title, body)
+            return
+        self._deliver_feishu(alert_id, title, body)
+
+    def _deliver_gene(self, alert_id, title, body):
+        try:
+            self._deliver_feishu(alert_id, title, body)
+        except Exception:
+            logger.exception("Could not record board gene delivery for alert %s", alert_id)
+        finally:
+            # Space bursts of individual notifications without blocking the collector.
+            elapsed_time.sleep(0.65)
+
+    def _deliver_feishu(self, alert_id, title, body):
         try:
             self.notifier.send_text(title, body)
             self.database.mark_alert_pushed(alert_id)
@@ -1806,7 +1862,7 @@ class StockTopicService:
                 if not self.database.get_metadata(refresh_key):
                     self.database.set_metadata(refresh_key, now.isoformat())
                     asyncio.create_task(
-                        asyncio.to_thread(self.refresh_test_pool_prices, now),
+                        asyncio.to_thread(self._scheduled_settlement, now),
                         name=f"test-pool-refresh-{settlement_slot.replace(':', '')}",
                     )
             if now.second < 25:
@@ -1845,6 +1901,7 @@ class StockTopicService:
     def stop(self) -> None:
         self._stop_event.set()
         self.display.stop()
+        self._gene_delivery.shutdown(wait=False)
 
     def _reconcile_completed_sources(self, day: str, now: datetime) -> None:
         try:
@@ -1907,7 +1964,9 @@ class StockTopicService:
                 "eastmoney_intraday": self.database.get_metadata("eastmoney_intraday_probe"),
                 "feishu_group_robot": self.notifier.enabled,
                 "notification_channel": "feishu",
-                "notification_policy": "opportunities_only",
+                "notification_policy": "opportunities_and_board_gene_limit_up",
+                "board_gene_watchlist_size": len(board_gene.WATCHLIST),
+                "board_gene_as_of": board_gene.AS_OF,
                 "wecom_group_robot": False,
                 "apns": False,
             },

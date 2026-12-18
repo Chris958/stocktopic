@@ -40,7 +40,7 @@ const views = {
   alerts: {
     kicker: '系统预警',
     title: '重要机会与数据故障',
-    description: '飞书仅推送正式题材机会和高价值机会；风险、数据异常及早期观察仅在系统内展示。'
+    description: '飞书推送正式题材、高价值机会和连板基因股涨停提醒。风险与数据异常在这里查看。'
   }
 };
 
@@ -73,6 +73,7 @@ async function api(path, options = {}) {
 function showLogin(message = '') {
   state.authenticated = false;
   window.clearLeaderPanel?.();
+  window.clearBoardGene?.();
   themeDetailCache.clear();
   state.data = null;
   resetThemeList();
@@ -187,7 +188,10 @@ document.addEventListener('keydown', event => {
 });
 
 function load(manual = false) {
-  if (state.authenticated) window.refreshLeaderPanel?.();
+  if (state.authenticated) {
+    window.refreshLeaderPanel?.();
+    window.refreshBoardGene?.(manual);
+  }
   if (dashboardLoadInFlight) return dashboardLoadInFlight;
   dashboardLoadInFlight = (async () => {
     const refresh = $('#refresh');
@@ -476,7 +480,7 @@ function themePreview(theme, mode) {
   const rank = theme.market_rank;
   const strength = rank ? (rank.data_available
     ? `${formatDate(rank.trade_date)} · 涨停 ${rank.limit_up_count} 只 · 最高 ${rank.max_board_height ? rank.max_board_height + ' 连板' : '连板待确认'}`
-      + (rank.leaders.length ? ` · ${rank.leaders.map(m => m.name).join('、')}` : '')
+      + (rank.leaders.length ? ` · ${rank.leaders.map(m => m.name + (m.board_gene_peak ? '〔连板基因〕' : '')).join('、')}` : '')
       + (rank.unknown_height_count ? ' · 部分连板待确认' : '')
     : `${formatDate(rank.trade_date)} · 当日涨停数据待更新`) : '';
   return `<div class="theme-preview">
@@ -640,6 +644,12 @@ function themeCard(theme, mode) {
   </article>`;
 }
 
+function geneBadge(item) {
+  const peak = Number(item.board_gene_peak);
+  if (!Number.isInteger(peak) || peak < 4) return '';
+  return `<b class="gene-badge" title="五年归档最高 ${peak} 连板，统计至 2026-12-18">连板基因</b>`;
+}
+
 function memberRow(member, position, returnLabel, themeId, tracked) {
   const evidence = member.evidence || {};
   const reasons = evidence.aggregated_reason || evidence.limit_reason || evidence.ai_reason || evidence.shared_tag || '同题材确定性证据';
@@ -656,7 +666,7 @@ function memberRow(member, position, returnLabel, themeId, tracked) {
   const follow = Number(member.follow_count_30m || 0);
   const flowTrigger = memberFundFlowTrigger(member, themeId);
   return `<div class="member-row ${leader ? 'leader-row' : ''}" role="row" title="${escapeHtml(reasons)}">
-    <div class="member-name" role="cell"><span class="member-rank">${position}</span><span><strong>${escapeHtml(member.name)}</strong><small>${escapeHtml(member.code)}</small></span>${leader ? '<b class="leader-badge">龙头候选</b>' : ''}</div>
+    <div class="member-name" role="cell"><span class="member-rank">${position}</span><span><strong>${escapeHtml(member.name)}</strong><small>${escapeHtml(member.code)}</small>${geneBadge(member)}</span>${leader ? '<b class="leader-badge">龙头候选</b>' : ''}</div>
     <div class="member-number ${valueClass(current)}" role="cell"><strong>${formatPct(current)}</strong><small>${escapeHtml(formatPrice(member.current_price))}</small></div>
     <div class="member-number ${valueClass(cumulative)}" role="cell"><strong>${formatPct(cumulative)}</strong><small>${escapeHtml(returnLabel)}累计</small></div>
     <div class="board-cell" role="cell" title="${escapeHtml(boardHistory)}"><strong>${escapeHtml(board)}</strong><small>${escapeHtml([sequence, boardTime].filter(Boolean).join(' · ') || '近5日记录')}</small></div>
@@ -935,7 +945,17 @@ $('#sheetForm').addEventListener('submit', async event => {
   }
 });
 
-function renderAlerts(items) {
+$('#onlyGene').addEventListener('change', () => {
+  renderAlerts(state.data?.alerts || []);
+  updateSectionCount();
+});
+
+function visibleAlerts(items = []) {
+  return $('#onlyGene').checked ? items.filter(item => item.category === 'board_gene_limit_up') : items;
+}
+
+function renderAlerts(recent) {
+  const items = visibleAlerts(recent);
   $('#alertList').innerHTML = items.length ? items.map(item => {
     const channel = item.push_channel === 'feishu' ? '飞书' : '企业微信';
     const delivery = (item.pushed ?? item.pushed_wecom)
@@ -950,7 +970,7 @@ function renderAlerts(items) {
       <div class="event-main"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.body)}</small>${item.push_error ? `<p class="push-error">${escapeHtml(item.push_error)}</p>` : ''}</div>
       <div class="alert-status"><span class="event-badge ${item.severity === 'critical' ? 'critical' : 'high'}">${escapeHtml(item.severity)}</span>${delivery}</div>
     </article>`;
-  }).join('') : emptyState('暂无预警', '没有新重点题材、风险事件或数据故障。');
+  }).join('') : emptyState('暂无预警', $('#onlyGene').checked ? '最近 100 条预警中暂无连板基因涨停。' : '暂时没有新的预警。');
 }
 
 function updateSectionCount() {
@@ -965,7 +985,7 @@ function updateSectionCount() {
       ? themes.filter(theme => theme.status === 'archived').length
       : themes.filter(theme => theme.status === 'confirmed' && (state.themeFilter !== 'pinned' || theme.pinned)).length;
   }
-  if (state.view === 'alerts') count = alerts.length;
+  if (state.view === 'alerts') count = visibleAlerts(alerts).length;
   if (state.view === 'backtest') {
     const entries = backtest.entries || [];
     if (state.backtestFilter === 'pending') count = entries.filter(item => ['awaiting_buy', 'awaiting_exit', 'awaiting_settlement'].includes(item.status)).length;

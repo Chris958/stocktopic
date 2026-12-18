@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stocktopic"
-version = "0.14.0"
+version = "0.15.0"
 description = "Market-first A-share theme lifecycle and leader identification system"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -29,7 +29,7 @@ package-dir = {"" = "src"}
 include-package-data = true
 
 [tool.setuptools.package-data]
-stocktopic = ["schema.sql", "static/*"]
+stocktopic = ["schema.sql", "board_gene.csv", "static/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
