@@ -55,7 +55,7 @@
       ? '等待下一次刷新确认窗口是否仍有效。' : item.reason;
     return `<article class="leader-card">
       <div class="leader-card-head">
-        <div><h4>${text(item.name)}</h4><span>${text(item.code)} · ${primary.role === 'height' ? '高标参考' : '承接候选'}
+        <div><h4>${text(item.name)} ${geneBadge(item)}</h4><span>${text(item.code)} · ${primary.role === 'height' ? '高标参考' : '承接候选'}
           ${primary.height ? ` · 近期 ${text(primary.height)} 连板` : ''}</span></div>
         <strong class="leader-action ${window ? 'leader-opportunity' : ''}">${window ? '关注机会' : '等'}</strong>
       </div>

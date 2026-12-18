@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__
+from . import __version__, board_gene
 from .config import Settings
 from .dashboard_diagnostics import (
     SCOPE_KEY,
@@ -224,8 +224,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "theme_ranking", lambda: service.database.theme_strength_ranking(flow_date),
         )
         for theme in themes:
+            board_gene.annotate(theme.get("members", []))
             if theme["id"] in rankings:
                 theme["market_rank"] = rankings[theme["id"]]
+                board_gene.annotate(theme["market_rank"].get("leaders", []))
         panels = dashboard_panels(timing, now)
         payload = {**panels, "themes": themes}
         encoded = timing.phase("jsonable_encoder", lambda: jsonable_encoder(payload))
@@ -247,6 +249,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for theme in items:
             if theme["id"] in rankings:
                 theme["market_rank"] = rankings[theme["id"]]
+                board_gene.annotate(theme["market_rank"].get("leaders", []))
         timing.counts["themes"] = len(items)
         return timing.phase("json_response", lambda: JSONResponse({"themes": items}))
 
@@ -288,9 +291,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
+    @app.get("/api/v1/board-gene")
+    def board_gene_watchlist():
+        return {
+            **board_gene.watch_panel(service.database, service.clock.china_now()),
+            "realtime_enabled": settings.tushare_rt_k_enabled,
+            "feishu_enabled": service.notifier.enabled,
+        }
+
     @app.get("/api/v1/leader-pool")
     def leader_pool():
-        return service.leaders.read(service.clock.china_now())
+        result = service.leaders.read(service.clock.china_now())
+        board_gene.annotate(result["items"])
+        return result
 
     @app.get("/api/v1/leader-pool/history")
     def leader_pool_history(
@@ -333,7 +346,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "archived",
         }:
             raise HTTPException(status_code=400, detail="Invalid theme status")
-        return {"items": await asyncio.to_thread(service.database.list_themes, status)}
+        items = await asyncio.to_thread(service.database.list_themes, status)
+        for theme in items:
+            board_gene.annotate(theme["members"])
+        return {"items": items}
 
     def detail_timing(request):
         timing = request.scope.get(SCOPE_KEY) or DashboardTiming()
@@ -351,6 +367,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         timing = detail_timing(request)
         service.display.start()
         result = timing.phase("snapshot_read", service.display.read_index)
+        for item in result["themes"]:
+            board_gene.annotate((item.get("market_rank") or {}).get("leaders", []))
         timing.counts["themes"] = len(result["themes"])
         return detail_response(timing, result)
 
@@ -365,6 +383,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         if result is None:
             raise HTTPException(status_code=404, detail="Theme not found")
+        if section == "core":
+            board_gene.annotate(result.get("members", []))
         response = detail_response(timing, result)
         state = result["snapshot"]["state"]
         if state in {"building", "stale"}:
@@ -396,6 +416,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             theme["focus_scope"] = json.loads(
                 service.database.get_metadata("direction_member_scope") or "{}"
             )
+        board_gene.annotate(theme["members"])
         timing.counts["members"] = len(theme["members"])
         return detail_response(timing, theme)
 

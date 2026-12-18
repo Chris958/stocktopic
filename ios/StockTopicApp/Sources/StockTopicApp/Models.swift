@@ -50,6 +50,7 @@ struct ThemeMember: Decodable, Identifiable {
     let name: String
     let active: Int
     let role: String?
+    let boardGenePeak: Int?
     var id: String { code }
 }
 

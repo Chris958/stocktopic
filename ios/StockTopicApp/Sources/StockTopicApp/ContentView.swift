@@ -78,7 +78,9 @@ struct ThemeRow: View {
                 Text(theme.admissionReason ?? "等待新颖性、催化和持续性审查")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Text(theme.members.filter { $0.active == 1 }.map(\.name).joined(separator: " · "))
+            Text(theme.members.filter { $0.active == 1 }.map {
+                $0.boardGenePeak == nil ? $0.name : $0.name + "〔连板基因〕"
+            }.joined(separator: " · "))
                 .font(.caption).foregroundStyle(.secondary).lineLimit(2)
         }.padding(.vertical, 5)
     }
