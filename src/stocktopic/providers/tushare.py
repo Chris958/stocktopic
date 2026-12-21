@@ -286,6 +286,28 @@ class TushareClient:
             "trade_date,ts_code,pre_close,up_limit,down_limit",
         )
 
+    def sentiment_daily(self, day: str) -> list[dict[str, Any]]:
+        return self._paged_call(
+            "daily", {"trade_date": day}, "ts_code,trade_date,pre_close,high,close,vol",
+            page_size=5000, max_pages=4,
+        )
+
+    def sentiment_limits(self, day: str) -> list[dict[str, Any]]:
+        return self._paged_call(
+            "stk_limit", {"trade_date": day}, "ts_code,trade_date,up_limit,down_limit",
+            page_size=5000, max_pages=4,
+        )
+
+    def sentiment_retiring(self, start: str, end: str) -> list[dict[str, Any]]:
+        # Include announcements before the first day in the warm-up window.
+        from datetime import timedelta
+
+        since = (datetime.fromisoformat(start) - timedelta(days=180)).strftime("%Y%m%d")
+        return self._paged_call(
+            "namechange", {"start_date": since, "end_date": end},
+            "ts_code,name,start_date,end_date", page_size=1000, max_pages=10,
+        )
+
     def daily_basic(self, trade_date: str) -> list[dict[str, Any]]:
         return self.call(
             "daily_basic",
@@ -505,6 +527,9 @@ _STOCK_CODE_APIS = {
     "rt_k",
     "stk_limit",
     "stock_basic",
+    "stock_st",
+    "suspend_d",
+    "namechange",
 }
 
 

@@ -415,3 +415,15 @@ CREATE INDEX IF NOT EXISTS idx_explanation_theme_time
 ON ai_explanations(theme_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_catalyst_effective_time
 ON theme_catalysts(theme_id, COALESCE(published_at, captured_at) DESC, id DESC);
+
+-- Independent close-only inputs. Never replay these through theme admission or alerts.
+CREATE TABLE IF NOT EXISTS sentiment_inputs (
+    day TEXT PRIMARY KEY,
+    payload BLOB NOT NULL,
+    quality TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sentiment_reports (
+    day TEXT PRIMARY KEY,
+    stats TEXT NOT NULL,
+    detail TEXT NOT NULL
+);

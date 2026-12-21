@@ -1,0 +1,79 @@
+.showing-sentiment .glance-grid, .showing-sentiment .market-hero, .showing-sentiment #sectionCount { display:none }
+.showing-sentiment .content-shell { margin-top:24px }
+#sentiment { font-size:14px; font-variant-numeric:tabular-nums }
+#sentiment article { padding:20px; margin:12px 0; background:var(--surface-solid); border:1px solid var(--separator); border-radius:18px }
+#sentiment h3, #sentiment dd { margin:0 }
+#sentiment p, #sentiment dt, #sentiment small, .sm-head span { font-size:13px; color:var(--secondary); line-height:1.65 }
+#sentiment p { margin:10px 0 0 }
+#sentiment select, #sentiment button { padding:8px; background:var(--surface-soft); color:var(--text); border-radius:9px; border:1px solid var(--separator); font:inherit }
+#sentiment button { color:var(--blue); cursor:pointer; font-size:12px }
+#sentiment option { background:var(--surface-solid) }
+.sm-head, .sm-turns { display:flex; align-items:center; flex-wrap:wrap; gap:8px; justify-content:space-between }
+.sm-turns { justify-content:flex-start; margin-top:10px }
+.sm-plot { display:flex; align-items:center; margin:12px 0 }
+.sm-plot span { font-size:11px; color:var(--secondary); line-height:72px; text-align:right }
+.sm-plot svg { flex:1; min-width:0; height:160px }
+.sm-blue, .sm-scores div:nth-child(2) dd { color:var(--blue) }
+.sm-orange, .sm-scores div:nth-child(3) dd { color:var(--rise) }
+.sm-cards { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:16px 0 }
+.sm-cards div { background:var(--surface-soft); border-radius:12px; padding:14px }
+.sm-cards dd { font-size:20px; font-weight:600 }
+.sm-scores dd { font-size:30px }
+#sentiment details { margin-top:12px; border-top:1px solid var(--separator); padding-top:12px }
+#sentiment details:first-child { margin:0; padding:0; border:0 }
+#sentiment summary { cursor:pointer; font-weight:600 }
+#sentiment table { width:100%; border-collapse:collapse; margin:10px 0 }
+#sentiment :is(th,td) { text-align:right; border-bottom:1px solid var(--separator); white-space:nowrap; padding:10px 3px }
+#sentiment :is(th,td):first-child { text-align:left }
+#sentiment td small { display:block; font-size:11px }
+.sm-scroll { overflow:auto; max-height:400px }
+@media(max-width:860px) {
+  .mobile-tabbar { grid-template-columns:repeat(6,minmax(0,1fr)) }
+  .sm-cards { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #sentiment article, .sm-cards div { padding:12px }
+  #sentiment table { font-size:12px }
+  #sentiment dt { font-size:12px }
+}
+@media(min-width:861px) and (max-width:1050px) { .desktop-nav .nav-item { padding-inline:9px } }
+
+/* Latest close on the discovery page */
+.sm-overview {
+  margin-top:30px; padding:21px 24px; border-radius:var(--radius-card);
+  background:var(--surface-solid); box-shadow:var(--shadow-card);
+  border:1px solid var(--separator); font-variant-numeric:tabular-nums;
+}
+.sm-overview + .glance-grid { margin-top:18px }
+.sm-overview header, .sm-overview header > div, .sm-overview a { display:flex; align-items:center; gap:12px }
+.sm-overview header { justify-content:space-between; margin-bottom:16px }
+.sm-overview h2 { margin:0; font-size:19px; color:var(--text) }
+.sm-overview a { padding:8px 12px; border-radius:10px; background:var(--blue-soft); color:var(--blue); text-decoration:none; white-space:nowrap; font-size:13px; font-weight:600; gap:6px }
+#smOverviewDate, #smOverviewBody { color:var(--secondary); font-size:13px }
+.sm-reading { display:grid; align-items:center; grid-template-columns:1fr 3fr 1.7fr; gap:18px }
+.sm-phase { display:grid; gap:6px }
+.sm-phase strong { font-size:27px; line-height:1.2; font-weight:650; color:var(--text) }
+.sm-overview dl { margin:0; display:grid; gap:8px }
+.sm-overview dd { margin:0; color:var(--text); font-weight:600 }
+.sm-reading dl { grid-template-columns:repeat(3,minmax(0,1fr)); border-inline:1px solid var(--separator); text-align:center }
+.sm-reading dd { font-size:26px; letter-spacing:-0.03em }
+.sm-reading dl > div:last-child dd, .sm-mini svg { color:var(--blue) }
+.sm-mini svg { display:block; width:100%; height:48px }
+.sm-overview .sm-facts { grid-template-columns:repeat(4,minmax(0,1fr)); margin-top:16px; border-top:1px solid var(--separator); padding-top:14px }
+.sm-facts > div { display:flex; align-items:baseline; gap:10px }
+.sm-facts dd { font-size:16px }
+.sm-note { margin:12px 0 0; padding:8px 12px; border-radius:8px; background:var(--amber-soft); color:var(--text) }
+@media(max-width:860px) {
+  .sm-overview { margin-top:20px; padding:16px }
+  .sm-overview header > div { display:grid; gap:2px }
+  .sm-overview header { gap:4px }
+  .sm-overview h2 { font-size:17px }
+  .sm-overview a { font-size:12px; padding:9px }
+  #smOverviewDate, #smOverviewBody { font-size:12px }
+  .sm-reading { grid-template-columns:1fr 1.3fr; gap:12px }
+  .sm-phase strong { font-size:24px }
+  .sm-mini svg { height:38px }
+  .sm-reading dl { grid-row:2; grid-column:1/-1; border:0; padding:10px 0; background:var(--surface-soft); border-radius:12px }
+  .sm-reading dd { font-size:21px }
+  .sm-overview .sm-facts { grid-template-columns:repeat(2,minmax(0,1fr)); padding-top:0; border:0 }
+  .sm-facts > div { flex-wrap:wrap; gap:2px 6px }
+  .sm-facts dd { font-size:14px }
+}

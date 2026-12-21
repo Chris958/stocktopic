@@ -18,6 +18,7 @@ AUTH = {"Authorization": "Bearer leader-test"}
 @pytest.fixture
 def fixture(tmp_path):
     app = create_app(Settings(
+        tushare_rt_k_enabled=True,
         tushare_token="offline-test", app_api_token="leader-test",
         db_path=tmp_path / "db", archive_dir=tmp_path / "archive",
     ))

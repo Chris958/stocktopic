@@ -40,7 +40,7 @@ class Settings:
     db_path: Path
     archive_dir: Path
     tushare_mcp_url: str = ""
-    tushare_rt_k_enabled: bool = True
+    tushare_rt_k_enabled: bool = False
     host: str = "127.0.0.1"
     port: int = 8765
     market_timezone: str = "Asia/Shanghai"
@@ -114,7 +114,10 @@ class Settings:
             db_path=db_path,
             archive_dir=archive_dir,
             tushare_mcp_url=mcp_url,
-            tushare_rt_k_enabled=_env_bool("TUSHARE_RT_K_ENABLED", True),
+            tushare_rt_k_enabled=(
+                _env_bool("TUSHARE_RT_K_ENABLED", True)
+                and _env_bool("STOCKTOPIC_RT_K_OPT_IN", False)
+            ),
             host=os.getenv("STOCKTOPIC_HOST", "127.0.0.1"),
             port=int(os.getenv("STOCKTOPIC_PORT", "8765")),
             anomaly_display_min_severity=float(os.getenv("ANOMALY_DISPLAY_MIN_SEVERITY", "68")),

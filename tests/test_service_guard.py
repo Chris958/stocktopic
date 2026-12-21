@@ -27,6 +27,7 @@ class ServiceGuardTests(TestCase):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
         settings = Settings(
+            tushare_rt_k_enabled=True,
             tushare_token="test",
             db_path=root / "test.sqlite3",
             archive_dir=root / "archive",
