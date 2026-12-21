@@ -120,8 +120,11 @@ def load_inputs(db, provider, day, names):
     risk = set(indexed(st, day))
     if not risk or len(st) >= 1000:
         raise Incomplete("ST 历史名单缺失或被截断")
-    pauses = {c for c, s in indexed(suspended, day).items()
-              if s["suspend_type"] == "S" and not s.get("suspend_timing")}
+    # One stock can have multiple intraday halts. Exclude only full-day suspensions.
+    if any(str(r["trade_date"]).replace("-", "") != day for r in suspended):
+        raise Incomplete("停复牌日期不一致")
+    pauses = {s["ts_code"] for s in suspended if is_mainboard(s["ts_code"])
+              and s["suspend_type"] == "S" and not s.get("suspend_timing")}
     retiring = {r["ts_code"] for r in names if str(r["start_date"]) <= day
                 and day <= str(r.get("end_date") or "99991231")}
     exclude = risk | pauses | retiring
@@ -201,6 +204,7 @@ def sync(db, provider, now, stopped=lambda: False, delay=1.2):
     info = status(db)
     if info.get("complete") and info.get("cutoff") == str(end):
         return True
+    retry_last = info.get("gaps", {})
     info = {"cutoff": str(end), "target": DEPTH, "complete": False, "state": "检查存量",
             "started": now.isoformat(timespec="seconds"), "audit": info.get("audit")}
 
@@ -215,7 +219,10 @@ def sync(db, provider, now, stopped=lambda: False, delay=1.2):
     with db.connect() as con:
         cached = {r[0] for r in con.execute("SELECT day FROM sentiment_inputs")}
     missing = [d for d in reversed(days) if d not in cached]
-    info.update(latest=days[-1], done=DEPTH - len(missing), state="回补中", gaps={})
+    # Keep several permanently missing dates from starving the rest of the window.
+    missing.sort(key=retry_last.__contains__)
+    gaps = {d: retry_last[d] for d in missing if d in retry_last}
+    info.update(latest=days[-1], done=DEPTH - len(missing), state="回补中", gaps=gaps)
     save()
     names = provider.sentiment_retiring(days[0], days[-1]) if missing else []
     if missing and not names:
@@ -234,9 +241,11 @@ def sync(db, provider, now, stopped=lambda: False, delay=1.2):
                     (day, payload, json.dumps(quality)),
                 )
             info["done"] += 1
+            gaps.pop(day, None)
             consecutive_errors = 0
-        except (Incomplete, TushareError) as exc:
-            info["gaps"][day] = str(exc) if isinstance(exc, Incomplete) else "接口请求失败"
+        except (Incomplete, TushareError, KeyError, TypeError, ValueError) as exc:
+            reason = "接口请求失败" if isinstance(exc, TushareError) else "行情字段异常"
+            info["gaps"][day] = str(exc) if isinstance(exc, Incomplete) else reason
             consecutive_errors += 1
         if i in (4, 79) and info["done"]:
             rebuild(db, days)

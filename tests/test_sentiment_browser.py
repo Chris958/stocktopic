@@ -1,0 +1,79 @@
+"""Offline integration check using Chrome when present on a developer or CI machine."""
+
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from stocktopic.sentiment import measure
+
+CHROME = shutil.which("google-chrome")
+STATIC = Path(__file__).parents[1].resolve() / "src" / "stocktopic" / "static"
+
+# Exercise the actual entry point and style sheets without production credentials or HTTP.
+SCRIPT = """
+<script>
+const samples = __SAMPLES__;
+window.fetch = async url => {
+  const data = url.startsWith('/api/v1/sentiment')
+    ? samples[Number(url.includes('?day='))]
+    : {themes:[], items:[], health:{market:{reason:'rt_k_disabled_by_configuration'}},
+       alerts:[], backtest:{entries:[]}};
+  return {ok:true, json:async () => data};
+};
+const tick = () => new Promise(resolve => setTimeout(resolve, 50));
+window.addEventListener('load', async () => {
+  try {
+    await tick();
+    const button = [...document.querySelectorAll('[data-view=sentiment]')]
+      .find(el => el.offsetWidth > 0);
+    button.click();
+    await tick();
+    const select = document.querySelector('#sm-day');
+    if (select.options.length !== 3) throw Error('missing dates');
+    select.selectedIndex = 2;
+    select.dispatchEvent(new Event('change', {bubbles:true}));
+    await tick();
+    const heading = document.querySelector('#sentiment h3').textContent;
+    if (!heading.includes('2026-12-17')) throw Error('date switch');
+    document.querySelector('#sm-ladder summary').click();
+    const row = document.querySelector('#sm-ladder tbody td');
+    if (!row.offsetWidth || !row.textContent.includes('600001.SH')) throw Error('stock list');
+    if (document.documentElement.scrollWidth > innerWidth + 1) throw Error('overflow');
+    document.body.dataset.check = 'passed';
+  } catch (e) {
+    document.body.dataset.check = String(e);
+  }
+});
+</script>
+"""
+
+
+@unittest.skipUnless(CHROME, "Google Chrome unavailable")
+class SentimentBrowserTests(unittest.TestCase):
+    def test_mobile_and_desktop(self):
+        rows = {"600001.SH": [10, 1, True]}
+        stats, detail, *_ = measure("20261218", rows, {"600001.SH": 2}, {}, [])
+        detail["quality"] = dict(coverage=100, st=150, suspended=5)
+        history = [dict(stats, day="20261217"), stats]
+        samples = [dict(selected=s, detail=detail, history=history, status={})
+                   for s in reversed(history)]
+        page = (STATIC / "index.html").read_text(encoding="utf-8")
+        page = page.replace("/static/", STATIC.as_uri() + "/")
+        script = SCRIPT.replace("__SAMPLES__", json.dumps(samples))
+        page = page.replace("</head>", script + "</head>")
+        for width in (390, 1280):
+            with self.subTest(width=width), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "page.html"
+                path.write_text(page, encoding="utf-8")
+                result = subprocess.run(
+                    [CHROME, "--headless", "--disable-gpu", "--disable-background-networking",
+                     "--no-first-run", f"--user-data-dir={tmp}/profile",
+                     f"--window-size={width},900", "--virtual-time-budget=1500",
+                     "--dump-dom", path.as_uri()],
+                    capture_output=True, text=True, timeout=30, check=True,
+                )
+                body = result.stdout.split("<body", 1)[-1][:160]
+                self.assertIn('data-check="passed"', body)

@@ -80,9 +80,9 @@ def measure(day, rows, prior, broken, history):
 
     ladder = [member(c, h) for c, h in heights.items() if h != 0]
     ladder.sort(key=lambda x: (-(x["height"] or 0), x["code"]))
-    previous = [member(c, h) for c, h in prior.items() if h and c in rows]
-    previous.sort(key=lambda x: (-x["height"], x["pct"]))
-    relay = [x for x in previous if x["height"] >= 2]
+    previous = [member(c, h) for c, h in prior.items() if h != 0 and c in rows]
+    previous.sort(key=lambda x: (-(x["height"] or 0), x["pct"]))
+    relay = [x for x in previous if (x["height"] or 0) >= 2]
     high = [x for x in relay if x["height"] >= 3]
     breaks = {x["code"]: x["height"] for x in relay if x["flag"] != 1}
     after = [member(c, h) for c, h in broken.items() if c in rows]
@@ -106,7 +106,8 @@ def measure(day, rows, prior, broken, history):
         "relay_pct": middle(relay), "breaks": len(breaks), "broken_pct": middle(after),
         "broken_n": len(after), "broken_base": len(broken), "severe": severe,
         "high_n": len(high), "severe_rate": ratio(severe, len(high)),
-        "prior_unavailable": sum(bool(h) and c not in rows for c, h in prior.items()),
+        "prior_unavailable": sum(h != 0 and c not in rows for c, h in prior.items()),
+        "prior_unknown": sum(h is None and c in rows for c, h in prior.items()),
     }
     for key, cohort in (
         ("all_promotion", previous), ("promotion", relay), ("high_promotion", high),

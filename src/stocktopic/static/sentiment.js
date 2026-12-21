@@ -76,7 +76,7 @@
         <p>涨跌停价与日线匹配率 ${q.coverage}% · ST 名单 ${q.st} 只 · 全天停牌 ${q.suspended} 只 · 高度待核 ${s.unknown} 只</p></article>
         <article><h3>接力与断板反馈</h3><table><thead><tr><th>昨日分组</th><th>晋级 / 可统计</th><th>晋级率</th></tr></thead>
         <tbody>${RATE.map(([k,v]) => `<tr><td>${v}</td><td>${s[k+'_wins']} / ${s[k+'_n']}</td><td>${pct(s[k])}</td></tr>`).join('')}</tbody></table>
-        <p>昨日涨停中今日不可统计 ${s.prior_unavailable} 只。昨连板今日涨幅中位数 ${pct(s.relay_pct)}，昨日已断板今日涨幅中位数 ${pct(s.broken_pct)}（${s.broken_n}/${s.broken_base} 只）。</p>
+        <p>昨日涨停中今日不可统计 ${s.prior_unavailable} 只，另有 ${s.prior_unknown} 只高度待核，仅计入全部涨停组。昨连板今日涨幅中位数 ${pct(s.relay_pct)}，昨日已断板今日涨幅中位数 ${pct(s.broken_pct)}（${s.broken_n}/${s.broken_base} 只）。</p>
         ${group('ladder','今日涨停梯队',d.ladder,'今日板数')}
         ${group('previous','昨日涨停股今日表现',d.previous,'昨日板数')}
         ${group('breaks','今日断板',d.previous.filter(x => x.height >= 2 && x.flag !== 1),'昨日板数')}

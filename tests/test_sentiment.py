@@ -61,6 +61,10 @@ class CycleTests(unittest.TestCase):
         self.assertEqual(stats["prior_unavailable"], 1)
         self.assertIsNone(stats["promotion"])
         self.assertIsNone(stats["r"])
+        next_day, *_ = measure("t+1", {"a": [10, 1, True]}, prior, {}, [])
+        self.assertEqual(next_day["all_promotion"], 100)
+        self.assertEqual(next_day["prior_unknown"], 1)
+        self.assertIsNone(next_day["promotion"])
 
     def test_score_and_turn(self):
         self.assertEqual(percentile(1, [1] * 20), 50)
@@ -174,6 +178,21 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(audit(db)["stock_daily_bars"]["days"], 0)
         rebuild(db, days)
         self.assertEqual(read_report(db, gap)["selected"]["highest"], 1)
+
+    def test_provider_failure_does_not_leak_or_starve_older_days(self):
+        from stocktopic.providers.tushare import TushareError
+
+        seen = []
+
+        def fail(db, provider, day, names):
+            seen.append(day)
+            raise TushareError(401, "private-message")
+
+        with patch("stocktopic.sentiment_sync.load_inputs", fail):
+            for _ in range(2):
+                self.assertFalse(sync(self.db, self.provider, self.now, delay=0))
+        self.assertEqual(len(set(seen)), 6)
+        self.assertNotIn("private-message", str(read_report(self.db)))
 
     def test_private_read_only_api(self):
         app = create_app(Settings(tushare_token="test", db_path=self.db.path,
