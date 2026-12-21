@@ -1,0 +1,37 @@
+.showing-sentiment .glance-grid, .showing-sentiment .market-hero, .showing-sentiment #sectionCount { display:none }
+.showing-sentiment .content-shell { margin-top:24px }
+#sentiment { font-size:14px; font-variant-numeric:tabular-nums }
+#sentiment article { padding:20px; margin:12px 0; background:var(--surface-solid); border:1px solid var(--separator); border-radius:18px }
+#sentiment h3, #sentiment dd { margin:0 }
+#sentiment p, #sentiment dt, #sentiment small, .sm-head span { font-size:13px; color:var(--secondary); line-height:1.65 }
+#sentiment p { margin:10px 0 0 }
+#sentiment select, #sentiment button { padding:8px; background:var(--surface-soft); color:var(--text); border-radius:9px; border:1px solid var(--separator); font:inherit }
+#sentiment button { color:var(--blue); cursor:pointer; font-size:12px }
+#sentiment option { background:var(--surface-solid) }
+.sm-head, .sm-turns { display:flex; align-items:center; flex-wrap:wrap; gap:8px; justify-content:space-between }
+.sm-turns { justify-content:flex-start; margin-top:10px }
+.sm-plot { display:flex; align-items:center; margin:12px 0 }
+.sm-plot span { font-size:11px; color:var(--secondary); line-height:72px; text-align:right }
+.sm-plot svg { flex:1; min-width:0; height:160px }
+.sm-blue, .sm-scores div:nth-child(2) dd { color:var(--blue) }
+.sm-orange, .sm-scores div:nth-child(3) dd { color:var(--rise) }
+.sm-cards { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:16px 0 }
+.sm-cards div { background:var(--surface-soft); border-radius:12px; padding:14px }
+.sm-cards dd { font-size:20px; font-weight:600 }
+.sm-scores dd { font-size:30px }
+#sentiment details { margin-top:12px; border-top:1px solid var(--separator); padding-top:12px }
+#sentiment details:first-child { margin:0; padding:0; border:0 }
+#sentiment summary { cursor:pointer; font-weight:600 }
+#sentiment table { width:100%; border-collapse:collapse; margin:10px 0 }
+#sentiment :is(th,td) { text-align:right; border-bottom:1px solid var(--separator); white-space:nowrap; padding:10px 3px }
+#sentiment :is(th,td):first-child { text-align:left }
+#sentiment td small { display:block; font-size:11px }
+.sm-scroll { overflow:auto; max-height:400px }
+@media(max-width:860px) {
+  .mobile-tabbar { grid-template-columns:repeat(6,minmax(0,1fr)) }
+  .sm-cards { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #sentiment article, .sm-cards div { padding:12px }
+  #sentiment table { font-size:12px }
+  #sentiment dt { font-size:12px }
+}
+@media(min-width:861px) and (max-width:1050px) { .desktop-nav .nav-item { padding-inline:9px } }

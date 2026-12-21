@@ -21,6 +21,7 @@ NOW = datetime(2026, 10, 9, 9, 45, tzinfo=SHANGHAI)
 @pytest.fixture
 def service(tmp_path):
     app = StockTopicService(Settings(
+        tushare_rt_k_enabled=True,
         tushare_token="test", openai_api_key="test", admin_password="test",
         app_api_token="test", db_path=tmp_path / "db.sqlite3", archive_dir=tmp_path / "archive",
     ))

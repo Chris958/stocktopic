@@ -22,6 +22,11 @@ const state = {
 };
 
 const views = {
+  sentiment: {
+    kicker: '沪深主板 · 收盘复盘',
+    title: '市场情绪',
+    description: '按交易日查看市场广度和连板接力。上海时间 16:10 后尝试更新，分数为历史分位，不代表胜率。'
+  },
   candidates: {
     kicker: '早期观察',
     title: '已经形成市场共识，等待证据确认',
@@ -73,6 +78,7 @@ async function api(path, options = {}) {
 function showLogin(message = '') {
   state.authenticated = false;
   window.clearLeaderPanel?.();
+  window.clearSentiment?.();
   themeDetailCache.clear();
   state.data = null;
   resetThemeList();
@@ -121,6 +127,7 @@ function setView(view) {
   if (!views[view]) return;
   resetThemeList();
   state.view = view;
+  $('.app-main').classList.toggle('showing-sentiment', view === 'sentiment');
   $$('.nav-item,.mobile-tab').forEach(button => {
     const selected = button.dataset.view === view;
     button.classList.toggle('active', selected);
@@ -132,7 +139,8 @@ function setView(view) {
   $('#sectionKicker').textContent = content.kicker;
   $('#sectionTitle').textContent = content.title;
   $('#sectionDescription').textContent = content.description;
-  renderActiveView();
+  if (view === 'sentiment') window.refreshSentiment?.();
+  else renderActiveView();
   updateSectionCount();
   if (window.innerWidth < 861) {
     $('.content-shell').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -187,6 +195,7 @@ document.addEventListener('keydown', event => {
 });
 
 function load(manual = false) {
+  if (state.view === 'sentiment' && state.authenticated) window.refreshSentiment?.();
   if (state.authenticated) window.refreshLeaderPanel?.();
   if (dashboardLoadInFlight) return dashboardLoadInFlight;
   dashboardLoadInFlight = (async () => {
@@ -254,9 +263,14 @@ function renderPanels() {
     : health.latest_quote_run
       ? `最近采集 ${formatDataTime(health.latest_quote_run.started_at)}`
       : marketReason(market.reason);
+  const closeOnly = market.reason === 'rt_k_disabled_by_configuration';
+  if (closeOnly) {
+    marketNode.querySelector('strong').textContent = '盘后模式';
+    marketNode.querySelector('small').textContent = '实时行情已关闭 · 进入市场情绪查看收盘日';
+  }
   $('#universeCount').textContent = health.universe_count?.toLocaleString() || '—';
-  $('#lastRun').textContent = formatTime(health.latest_quote_run?.started_at);
-  $('#lastRunDetail').textContent = runStatus(health.latest_quote_run?.status);
+  $('#lastRun').textContent = closeOnly ? '已关闭' : formatTime(health.latest_quote_run?.started_at);
+  $('#lastRunDetail').textContent = closeOnly ? '盘中行情采集' : runStatus(health.latest_quote_run?.status);
   $('#backtestCount').textContent = backtest.entries.length;
   $('#alertCount').textContent = alerts.length;
   renderMarketCycles();
@@ -266,7 +280,7 @@ function renderPanels() {
 }
 
 function renderActiveView() {
-  if (!state.data) return;
+  if (state.view === 'sentiment' || !state.data) return;
   if (state.view === 'candidates') renderCandidates();
   else if (state.view === 'confirmed') renderConfirmed();
   else if (!state.data.backtest) {

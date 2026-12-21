@@ -17,6 +17,7 @@ def now(day=16, hour=10, minute=0):
 def service(tmp_path):
     service = StockTopicService(
         Settings(
+            tushare_rt_k_enabled=True,
             tushare_token="test",
             db_path=tmp_path / "test.sqlite3",
             archive_dir=tmp_path / "archive",

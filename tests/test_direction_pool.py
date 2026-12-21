@@ -34,6 +34,7 @@ def event(i, tag="人形机器人", day=16, reason="人形机器人量产推进"
 def service(tmp_path, monkeypatch):
     s = StockTopicService(
         Settings(
+            tushare_rt_k_enabled=True,
             tushare_token="test",
             openai_api_key="test",
             db_path=tmp_path / "db.sqlite3",

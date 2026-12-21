@@ -103,10 +103,10 @@ def main() -> None:
             secret=True,
             allow_clear=True,
         ),
-        "TUSHARE_RT_K_ENABLED": prompt_bool(
-            "启用rt_k盘中实时行情",
-            values.get("TUSHARE_RT_K_ENABLED", "true"),
-            default=True,
+        "STOCKTOPIC_RT_K_OPT_IN": prompt_bool(
+            "已单独订阅并启用rt_k盘中实时行情",
+            values.get("STOCKTOPIC_RT_K_OPT_IN", "false"),
+            default=False,
         ),
         "OPENAI_API_KEY": prompt_value(
             "OpenAI API Key", values.get("OPENAI_API_KEY", ""), secret=True
@@ -140,6 +140,7 @@ def main() -> None:
     if args.feishu_only:
         write_updates(updates)
         return
+    updates["TUSHARE_RT_K_ENABLED"] = updates["STOCKTOPIC_RT_K_OPT_IN"]
     mcp_url = urlsplit(updates["TUSHARE_MCP_URL"])
     if updates["TUSHARE_MCP_URL"] and not (
         mcp_url.scheme in {"http", "https"}
