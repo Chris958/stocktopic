@@ -18,6 +18,7 @@ from stocktopic.sentiment_sync import (
     clean,
     cutoff,
     load_inputs,
+    read_overview,
     read_report,
     rebuild,
     status,
@@ -167,6 +168,11 @@ class SyncTests(unittest.TestCase):
             self.assertFalse(sync(db, p, self.now, delay=0))
             data = read_report(db)
             self.assertEqual(len(data["history"]), 250)
+            home = read_overview(db)
+            self.assertEqual(home["selected"], data["selected"])
+            self.assertEqual(len(home["trend"]), 20)
+            self.assertEqual(home["trend"][-2], {"day": gap, "r": None})
+            self.assertNotIn("detail", home)
             self.assertEqual(data["history"][-2], {"day": gap})
             self.assertIsNone(data["selected"]["highest"])
             self.assertTrue(sync(db, p, self.now, delay=0))
@@ -200,7 +206,13 @@ class SyncTests(unittest.TestCase):
         client = TestClient(app)
         url = "/api/v1/sentiment"
         self.assertEqual(client.get(url).status_code, 401)
+        self.assertEqual(client.get(url + "/overview").status_code, 401)
+        page = client.get("/sentiment")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('id="sentimentOverview"', page.text)
+        self.assertIn("no-store", page.headers["cache-control"])
         client.headers.update({"Authorization": "Bearer secret"})
         self.assertEqual(client.get(url).json()["history"], [])
+        self.assertIsNone(client.get(url + "/overview").json()["selected"])
         self.assertEqual(client.get(url + "?day=abc").status_code, 422)
         self.assertEqual(status(self.db), {})

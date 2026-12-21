@@ -91,7 +91,73 @@
     opened.forEach(id => { const el = document.getElementById(id); if (el) el.open = true; });
   }
 
-  window.clearSentiment = () => { request++; day = ''; payload = null; root.textContent = ''; };
+  const overview = $('#smOverviewBody');
+  const stamp = $('#smOverviewDate');
+  let overviewRequest = 0, overviewTime = 0;
+
+  function sparkline(points) {
+    if (points.filter(p => p.r != null).length < 2) return '<small>有效样本不足，暂不绘图</small>';
+    let path = '', dots = '';
+    points.forEach(({r}, i) => {
+      if (r == null) return;
+      const x = 4 + i * 212 / (points.length - 1);
+      const y = 52 - r * 0.48;
+      path += (points[i - 1]?.r == null ? 'M' : 'L') + x + ',' + y;
+      if (points[i + 1]?.r == null) dots += `<circle cx="${x}" cy="${y}" r="3"/>`;
+    });
+    return `<svg role="img" aria-label="近 ${points.length} 个交易日接力分，缺数处断开" viewBox="0 0 220 56" preserveAspectRatio="none">
+      <path stroke="var(--separator)" stroke-dasharray="4 4" d="M0 28H220"/>
+      <path d="${path}" stroke="currentColor" stroke-width="2.2" fill="none" vector-effect="non-scaling-stroke"/>
+      <g fill="currentColor">${dots}</g></svg>`;
+  }
+
+  function renderOverview({selected: s, status: job, trend}) {
+    const progress = job.target ? ` · ${job.done ?? 0}/${job.target} 日` : '';
+    if (!s) {
+      stamp.textContent = '沪深主板 · 盘后更新';
+      overview.textContent = (job.state || '等待首次回补') + progress + '，尚无可用收盘数据。';
+      return;
+    }
+    stamp.textContent = date(s.day) + ' 收盘 · 沪深主板';
+    const notes = [];
+    if (job.latest && job.latest > s.day) notes.push(date(job.latest) + ' 数据待补，显示上次收盘');
+    if (!job.complete && job.state) notes.push(job.state + progress);
+    if (s.r == null) notes.push('接力样本不足，暂不判断周期');
+    else if (s.thin) notes.push('接力样本偏少');
+    overview.innerHTML = `<div class="sm-reading">
+      <div class="sm-phase"><strong>${esc(s.cycle)}</strong>
+        <span>${s.turn ? esc(s.turn) : '接力较前日 ' + signed(s.delta)}</span></div>
+      <dl>${cell('综合分',num(s.composite))}${cell('市场广度 B',num(s.b))}${cell('连板接力 R',num(s.r))}</dl>
+      <div class="sm-mini"><div>接力走势 · 近 ${trend.length} 日</div>${sparkline(trend)}</div>
+    </div>
+    <dl class="sm-facts">${cell('涨停 / 跌停',s.up_limit + ' / ' + s.down_limit)}
+      ${cell('最高连板',s.highest == null ? '待核' : s.highest + ' 板')}
+      ${cell('连板晋级率',pct(s.promotion))}${cell('高位严重负反馈',s.high_n ? s.severe + ' / ' + s.high_n : '—')}</dl>
+    ${notes.length ? '<p class="sm-note">' + esc(notes.join(' · ')) + '</p>' : ''}`;
+  }
+
+  window.refreshSentimentOverview = async (force = false) => {
+    if (!state.authenticated || (!force && Date.now() - overviewTime < 15000)) return;
+    overviewTime = Date.now();
+    const id = ++overviewRequest;
+    try {
+      const data = await api('/api/v1/sentiment/overview');
+      if (id === overviewRequest && state.authenticated) renderOverview(data);
+    } catch {
+      if (id !== overviewRequest) return;
+      stamp.textContent = '沪深主板 · 盘后更新';
+      overview.textContent = '收盘数据暂时无法读取，请点击顶部刷新按钮重试。';
+    }
+  };
+
+  window.followLatestClose = () => { day = ''; };
+  window.clearSentiment = () => {
+    request++; day = ''; payload = null; root.textContent = '';
+    overviewRequest++; overviewTime = 0;
+    stamp.textContent = '沪深主板 · 收盘数据';
+    overview.textContent = '正在读取最近收盘数据…';
+  };
+
   window.refreshSentiment = async () => {
     const id = ++request;
     try {
@@ -104,6 +170,10 @@
       if (id === request) root.textContent = '读取失败，请刷新重试。' + e.message;
     }
   };
+  if (state.authenticated) {
+    if (state.view === 'candidates') window.refreshSentimentOverview();
+    if (state.view === 'sentiment') window.refreshSentiment();
+  }
   root.addEventListener('change', e => {
     if (e.target.id === 'sm-day') { day = e.target.value; window.refreshSentiment(); }
     if (e.target.id === 'sm-range') { range = Number(e.target.value); render(); }

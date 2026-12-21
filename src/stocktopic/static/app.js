@@ -119,14 +119,30 @@ $('#loginForm').addEventListener('submit', async event => {
   }
 });
 
-$$('[data-view]').forEach(button => button.addEventListener('click', () => {
-  setView(button.dataset.view);
+$$('[data-view]').forEach(button => button.addEventListener('click', event => {
+  if (button.tagName === 'A') {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+  }
+  const view = button.dataset.view;
+  if (button.closest('#sentimentOverview')) window.followLatestClose?.();
+  const changePage = (view === 'sentiment') !== (state.view === 'sentiment');
+  if (changePage && location.protocol !== 'file:') {
+    history.pushState({view}, '', view === 'sentiment' ? '/sentiment' : '/');
+  }
+  setView(view);
+  if (changePage) window.scrollTo(0, 0);
 }));
+
+window.addEventListener('popstate', event => {
+  setView(location.pathname === '/sentiment' ? 'sentiment' : event.state?.view || 'candidates');
+});
 
 function setView(view) {
   if (!views[view]) return;
   resetThemeList();
   state.view = view;
+  document.title = view === 'sentiment' ? '市场情绪 · StockTopic' : 'StockTopic · 题材情绪';
   $('.app-main').classList.toggle('showing-sentiment', view === 'sentiment');
   $$('.nav-item,.mobile-tab').forEach(button => {
     const selected = button.dataset.view === view;
@@ -139,8 +155,13 @@ function setView(view) {
   $('#sectionKicker').textContent = content.kicker;
   $('#sectionTitle').textContent = content.title;
   $('#sectionDescription').textContent = content.description;
-  if (view === 'sentiment') window.refreshSentiment?.();
-  else renderActiveView();
+  $('#sentimentOverview').hidden = view !== 'candidates';
+  if (view === 'sentiment') {
+    if (state.authenticated) window.refreshSentiment?.();
+  } else {
+    if (view === 'candidates' && state.authenticated) window.refreshSentimentOverview?.();
+    renderActiveView();
+  }
   updateSectionCount();
   if (window.innerWidth < 861) {
     $('.content-shell').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -195,6 +216,7 @@ document.addEventListener('keydown', event => {
 });
 
 function load(manual = false) {
+  if (state.view === 'candidates' && state.authenticated) window.refreshSentimentOverview?.(manual);
   if (state.view === 'sentiment' && state.authenticated) window.refreshSentiment?.();
   if (state.authenticated) window.refreshLeaderPanel?.();
   if (dashboardLoadInFlight) return dashboardLoadInFlight;
@@ -1122,5 +1144,6 @@ async function restoreSession() {
   } catch (_) {}
 }
 
+if (location.pathname === '/sentiment') setView('sentiment');
 restoreSession();
 setInterval(() => { if (state.authenticated && document.visibilityState === 'visible') load(); }, 60_000);

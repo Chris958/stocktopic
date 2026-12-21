@@ -10,7 +10,7 @@
 如将来单独订阅实时数据，使用 `bash scripts/configure_integrations.sh` 显式开启。
 新开关为 `STOCKTOPIC_RT_K_OPT_IN`，旧开关设为 false 时仍会阻止实时调用。
 
-在原安装目录备份数据库和配置，更新代码后执行 `bash scripts/install_macos.sh`。
+Mac mini 从 V0.14 升级时，在原安装目录更新代码后执行 `bash scripts/upgrade_v015.sh`，自动备份数据库和配置。
 首次启动会自动检查数据库并从近到远回补。打开「市场情绪」查看来源覆盖、缺口、趋势和逐股明细。
 无需设置新的行情密钥。业务时间统一按上海时间处理。详见[数据与计算说明](docs/SENTIMENT.md)。
 

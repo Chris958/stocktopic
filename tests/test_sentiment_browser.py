@@ -17,6 +17,10 @@ SCRIPT = """
 <script>
 const samples = __SAMPLES__;
 window.fetch = async url => {
+  if (url.endsWith('/sentiment/overview')) {
+    return {ok:true, json:async () => ({selected:samples[0].selected,
+      status:{latest:'20261221', complete:false}, trend:samples[0].history})};
+  }
   const data = url.startsWith('/api/v1/sentiment')
     ? samples[Number(url.includes('?day='))]
     : {themes:[], items:[], health:{market:{reason:'rt_k_disabled_by_configuration'}},
@@ -27,9 +31,13 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 50));
 window.addEventListener('load', async () => {
   try {
     await tick();
-    const button = [...document.querySelectorAll('[data-view=sentiment]')]
-      .find(el => el.offsetWidth > 0);
-    button.click();
+    const panel = document.getElementById('sentimentOverview');
+    if (!panel.offsetWidth || !panel.textContent.includes('2026-12-18 收盘')
+        || !panel.textContent.includes('2026-12-21 数据待补')
+        || !panel.querySelector('svg')) throw Error('missing close summary');
+    if (document.documentElement.scrollWidth > innerWidth + 1) throw Error('summary overflow');
+    panel.querySelector('a').click();
+    if (panel.offsetWidth) throw Error('duplicate summary');
     await tick();
     const select = document.querySelector('#sm-day');
     if (select.options.length !== 3) throw Error('missing dates');
@@ -42,6 +50,15 @@ window.addEventListener('load', async () => {
     const row = document.querySelector('#sm-ladder tbody td');
     if (!row.offsetWidth || !row.textContent.includes('600001.SH')) throw Error('stock list');
     if (document.documentElement.scrollWidth > innerWidth + 1) throw Error('overflow');
+    document.querySelector('[data-view=candidates]').click();
+    await tick();
+    if (!panel.offsetWidth || !panel.textContent.includes('2026-12-18 收盘'))
+      throw Error('historical selection leaked');
+    const tab = [...document.querySelectorAll('[data-view=sentiment]')]
+      .find(el => el.tagName === 'BUTTON' && el.offsetWidth > 0);
+    tab.click();
+    await tick();
+    if (!document.querySelector('#sm-day').offsetWidth) throw Error('navigation');
     document.body.dataset.check = 'passed';
   } catch (e) {
     document.body.dataset.check = String(e);
@@ -57,7 +74,7 @@ class SentimentBrowserTests(unittest.TestCase):
         rows = {"600001.SH": [10, 1, True]}
         stats, detail, *_ = measure("20261218", rows, {"600001.SH": 2}, {}, [])
         detail["quality"] = dict(coverage=100, st=150, suspended=5)
-        history = [dict(stats, day="20261217"), stats]
+        history = [dict(stats, day="20261217", r=35), dict(stats, r=48, cycle="修复")]
         samples = [dict(selected=s, detail=detail, history=history, status={})
                    for s in reversed(history)]
         page = (STATIC / "index.html").read_text(encoding="utf-8")

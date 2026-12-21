@@ -28,7 +28,7 @@ from .dashboard_diagnostics import (
     DashboardTimingRoute,
 )
 from .feishu import redact_feishu_webhook
-from .sentiment_sync import read_report, run_worker
+from .sentiment_sync import read_overview, read_report, run_worker
 from .service import StockTopicService
 from .theme_graph_view import build_theme_graph
 
@@ -118,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         public_path = request.url.path in {
             "/",
             "/graph",
+            "/sentiment",
             "/health",
             "/favicon.ico",
             "/api/v1/auth/login",
@@ -158,7 +159,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
-        elif request.url.path in {"/", "/graph"} or request.url.path.startswith("/static/"):
+        elif request.url.path in {"/", "/graph", "/sentiment"} or request.url.path.startswith(
+            "/static/"
+        ):
             response.headers["Cache-Control"] = "no-store, must-revalidate"
         return response
 
@@ -172,10 +175,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def health():
         return await asyncio.to_thread(service.health)
 
+    @app.get("/api/v1/sentiment/overview")
+    async def sentiment_overview():
+        return await asyncio.to_thread(read_overview, service.database)
+
     @app.get("/api/v1/sentiment")
     async def sentiment(day: str | None = Query(None, pattern=r"^[0-9]{8}$")):
         return await asyncio.to_thread(read_report, service.database, day)
 
+    @app.get("/sentiment")
     @app.get("/")
     async def dashboard_page():
         return FileResponse(static_dir / "index.html")

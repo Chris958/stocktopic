@@ -176,6 +176,33 @@ def status(db):
     return json.loads(db.get_metadata(STATUS) or "{}")
 
 
+def read_overview(db):
+    """Read one close and a narrow 20-session curve without loading stock-level detail."""
+    with db.connect() as con:
+        con.execute("BEGIN")
+        meta = dict(con.execute(
+            "SELECT key,value FROM metadata WHERE key IN (?,?)", (STATUS, "sentiment_dates")
+        ))
+        job = json.loads(meta.get(STATUS, "{}"))
+        dates = json.loads(meta.get("sentiment_dates", "[]"))
+        row = con.execute(
+            "SELECT day,stats FROM sentiment_reports ORDER BY day DESC LIMIT 1"
+        ).fetchone()
+        latest = json.loads(row[1]) if row else None
+        days = [d for d in dates if row and d <= row[0]][-20:]
+        scores = {}
+        if days:
+            scores = dict(con.execute(
+                "SELECT day,json_extract(stats,'$.r') FROM sentiment_reports "
+                "WHERE day BETWEEN ? AND ?", (days[0], days[-1])
+            ))
+    return {
+        "status": {k: job.get(k) for k in ("latest", "state", "complete", "done", "target")},
+        "selected": latest,
+        "trend": [{"day": d, "r": scores.get(d)} for d in days],
+    }
+
+
 def read_report(db, day=None):
     with db.connect() as con:
         con.execute("BEGIN")
