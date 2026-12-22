@@ -8,7 +8,9 @@ import urllib.error
 from contextlib import redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -80,6 +82,60 @@ class CCWTests(unittest.TestCase):
             self.assertNotIn(TOKEN, req.full_url)
             self.assertNotIn(TOKEN, str(req.headers))
             self.assertFalse(factory.call_args.args[0].proxies)
+
+    def test_loopback_transport_does_not_follow_redirects(self):
+        calls = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                calls.append((self.path, self.headers.get("X-API-Key")))
+                if len(calls) == 1:
+                    self.send_response(401)
+                elif len(calls) == 2:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"status_msg":"success","data":{"rows":[{"code":1}]}}')
+                    return
+                else:
+                    self.send_response(302)
+                    self.send_header("Location", "/forbidden")
+                self.end_headers()
+
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            url = f"http://127.0.0.1:{server.server_port}/api/v1/page"
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with patch("stocktopic.providers.ccw.VENDOR_HTTP", url):
+                    cfg = replace(self.plain, ccw_base_url=url)
+                    preflight(cfg)
+                    api = Client(cfg, self.db)
+                    self.assertEqual(api.get("clszt", {})["rows"][0]["code"], 1)
+                    with self.assertRaisesRegex(CCWError, "redirect_blocked"):
+                        api.get("scqx", {})
+            finally:
+                server.shutdown()
+                worker.join()
+        self.assertEqual([c[1] for c in calls], [None, TOKEN, TOKEN])
+        self.assertFalse(any(TOKEN in path for path, _ in calls))
+
+    def test_close_delayed_pool_retries_once_per_half_hour(self):
+        with self.db.connect() as con:
+            con.execute("INSERT INTO trading_calendar VALUES(?,1,'20261221','')", (DAY,))
+            con.execute("INSERT INTO stocks(code,name,updated_at) VALUES('600001.SH','示例','')")
+        provider = Mock()
+        provider.call.side_effect = lambda k, *_: (
+            [{"ts_code": "600001.SH", "trade_date": DAY}] if k == "limit_list_d" else []
+        )
+        cfg = replace(self.cfg, ccw_overview_enabled=False)
+        now = NOW.replace(hour=17)
+        with patch.object(Client, "pool", side_effect=CCWError("http_404")) as pool:
+            for minutes in (0, 15, 30, 40, 120):
+                tick(self.db, provider, cfg, now + timedelta(minutes=minutes))
+            self.assertEqual(pool.call_count, 2)
 
     def test_preflight_sends_no_credentials_or_downgrade(self):
         with patch("urllib.request.build_opener") as factory:

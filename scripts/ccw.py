@@ -40,7 +40,7 @@ def choose_endpoint(cfg, use_http):
         url = cfg.ccw_base_url if cfg.ccw_base_url.startswith("https://") else VENDOR_HTTPS
         secure = replace(cfg, ccw_api_key="", ccw_base_url=url, ccw_allow_http=False)
         if url != VENDOR_HTTPS:
-            raise CCWError("check_custom_https_gateway")
+            raise SystemExit("已配置自定义网关。激活脚本仅向官方地址发送密钥，未更改配置。")
         try:
             preflight(secure)
             print("HTTPS 检测通过，后续请求将校验证书。")

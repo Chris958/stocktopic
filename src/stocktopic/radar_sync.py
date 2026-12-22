@@ -139,22 +139,31 @@ def collect(db, provider, client, day, slot, now, watch=None, enrich=False):
 def tick(db, provider, cfg, now):
     now = MarketClock.normalize(now)
     watch = heat_watch(db, provider, now)
-    active = cfg.ccw_radar_enabled and cfg.ccw_api_key
+    active = bool(cfg.ccw_radar_enabled and cfg.ccw_api_key)
     day, slot = target(db, now, active)
     if not day or not slot:
         return
     state = json.loads(db.get_metadata(STATUS) or "{}")
-    identity = [day, slot, bool(active), cfg.ccw_overview_enabled]
+    identity = [day, slot, active, cfg.ccw_overview_enabled]
     if state.get("target") == identity:
-        if state.get("ok") or (now - datetime.fromisoformat(state["at"])).total_seconds() < 600:
+        elapsed = (now - datetime.fromisoformat(state["at"])).total_seconds()
+        window = day == now.strftime("%Y%m%d") and now.hour < 19
+        retry = window and slot == "close" and active and state.get("sources", {}).get("clszt") in {
+            "http_404", "http_429", "http_500", "http_502", "http_503", "http_504",
+            "connection_failed", "timeout", "empty_unverified", "stale",
+        }
+        if (state.get("ok") and not retry) or elapsed < (1800 if retry else 600):
             return
     if slot == "close":
         with db.connect() as con:
             existing = con.execute(
                 "SELECT payload FROM radar_snapshots WHERE day=? AND slot='close'", (day,)
             ).fetchone()
-        if existing and (not active or "clszt" in json.loads(existing[0])["sources"]):
-            return
+        if existing:
+            sources = json.loads(existing[0])["sources"]
+            if not active or (sources.get("clszt") == "ok" and (
+                    not cfg.ccw_overview_enabled or sources.get("fplztyy") == "ok")):
+                return
     client = Client(cfg, db) if active else None
     data, health = collect(db, provider, client, day, slot, now, watch, cfg.ccw_overview_enabled)
     if data:

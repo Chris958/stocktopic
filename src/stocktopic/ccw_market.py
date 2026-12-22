@@ -31,7 +31,8 @@ def breadth(rows, day):
         if (result["up"] is None or result["down"] is None
                 or not 0 < result["up"] + result["down"] < 20000):
             raise CCWError("bad_count")
-        result["mood"] = str(row.get("市场情绪") or "")[:24] if row.get("市场情绪") != 0 else "0"
+        mood = row.get("市场情绪")
+        result["mood"] = str(mood)[:24] if mood is not None else ""
         return result
     raise CCWError("wrong_date")
 
