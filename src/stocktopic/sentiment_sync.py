@@ -13,6 +13,7 @@ from .config import Settings
 from .db import Database
 from .market_clock import MarketClock
 from .market_scope import is_mainboard
+from .providers.ccw import Client
 from .providers.tushare import TushareError
 from .sentiment import WINDOW, measure
 
@@ -112,7 +113,7 @@ def clean(bars, limits, exclude):
                   "excluded": len(common) - len(rows), "eligible": len(rows)}
 
 
-def load_inputs(db, provider, day, names):
+def load_inputs(db, provider, day, names, backup=None):
     st = provider.call("stock_st", {"trade_date": day}, "ts_code,trade_date,name")
     suspended = provider.call(
         "suspend_d", {"trade_date": day}, "ts_code,trade_date,suspend_type,suspend_timing"
@@ -137,10 +138,17 @@ def load_inputs(db, provider, day, names):
         rows, quality = clean(bars, limits, exclude)
         source = "local"
     except Incomplete:
-        bars = indexed(provider.sentiment_daily(day), day)
         limits = indexed(provider.sentiment_limits(day), day)
-        rows, quality = clean(bars, limits, exclude)
-        source = "tushare"
+        try:
+            bars = indexed(provider.sentiment_daily(day), day)
+            rows, quality = clean(bars, limits, exclude)
+            source = "tushare"
+        except (TushareError, KeyError, TypeError, ValueError):
+            if backup is None:
+                raise
+            bars = indexed(backup.daily(day, limits), day)
+            rows, quality = clean(bars, limits, exclude)
+            source = "ccw.rx+tushare.stk_limit"
     quality.update(st=len(risk), suspended=len(pauses), retiring=len(retiring), source=source)
     return rows, quality
 
@@ -225,7 +233,7 @@ def read_report(db, day=None):
             "selected": stats.get(selected), "detail": detail}
 
 
-def sync(db, provider, now, stopped=lambda: False, delay=1.2):
+def sync(db, provider, now, stopped=lambda: False, delay=1.2, backup=None):
     """Fetch newest first. Checkpoint each validated day, retry gaps on the next run."""
     end = cutoff(now)
     info = status(db)
@@ -242,7 +250,24 @@ def sync(db, provider, now, stopped=lambda: False, delay=1.2):
     if not info["audit"]:
         info["audit"] = audit(db)
         save()
-    days = trading_days(provider, end)
+    try:
+        days = trading_days(provider, end)
+        info["calendar_source"] = "tushare"
+    except (TushareError, KeyError, TypeError, ValueError):
+        if backup is None:
+            raise
+        days = backup.calendar(end, DEPTH)
+        known = json.loads(db.get_metadata("sentiment_dates") or "[]")
+        if any(d >= days[0] and d not in days for d in known):
+            raise Incomplete("备用日历与已验证交易日冲突") from None
+        with db.connect() as con:
+            cached_days = con.execute(
+                "SELECT cal_date,is_open FROM trading_calendar WHERE cal_date BETWEEN ? AND ?",
+                (days[0], end.strftime("%Y%m%d")),
+            ).fetchall()
+        if any(bool(opened) != (d in days) for d, opened in cached_days):
+            raise Incomplete("备用日历与本地日历冲突") from None
+        info["calendar_source"] = "ccw.trade_days"
     with db.connect() as con:
         cached = {r[0] for r in con.execute("SELECT day FROM sentiment_inputs")}
     missing = [d for d in reversed(days) if d not in cached]
@@ -260,7 +285,8 @@ def sync(db, provider, now, stopped=lambda: False, delay=1.2):
         if stopped():
             return False
         try:
-            rows, quality = load_inputs(db, provider, day, names)
+            options = {"backup": backup} if backup is not None else {}
+            rows, quality = load_inputs(db, provider, day, names, **options)
             payload = zlib.compress(json.dumps(rows, separators=(",", ":")).encode())
             with db.connect() as con:
                 con.execute(
@@ -301,8 +327,13 @@ async def run_worker(service):
         except TimeoutError:
             pass
         try:
+            cfg = service.settings
+            backup = Client(cfg, service.database) if (
+                cfg.ccw_backup_enabled and cfg.ccw_api_key
+            ) else None
             ok = await asyncio.to_thread(
-                sync, service.database, service.provider, service.clock.china_now(), stop.is_set
+                sync, service.database, service.provider, service.clock.china_now(), stop.is_set,
+                backup=backup,
             )
             timeout = 60 if ok else 900
         except Exception as exc:

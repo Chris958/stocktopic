@@ -28,6 +28,8 @@ from .dashboard_diagnostics import (
     DashboardTimingRoute,
 )
 from .feishu import redact_feishu_webhook
+from .radar_sync import read as read_radar
+from .radar_sync import run_radar
 from .sentiment_sync import read_overview, read_report, run_worker
 from .service import StockTopicService
 from .theme_graph_view import build_theme_graph
@@ -79,12 +81,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await asyncio.to_thread(service.initialize_reference_data)
         except Exception:
             logger.exception("Background reference data initialization failed")
+        radar = asyncio.create_task(run_radar(service), name="market-radar")
         worker = asyncio.create_task(run_worker(service), name="sentiment-close")
         try:
             await service.run_scheduler()
         finally:
             service.stop()
-            await worker
+            await asyncio.gather(worker, radar)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -174,6 +177,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/health")
     async def health():
         return await asyncio.to_thread(service.health)
+
+    @app.get("/api/v1/radar")
+    async def radar_snapshot(day: str | None = Query(None, pattern=r"^[0-9]{8}$")):
+        return await asyncio.to_thread(read_radar, service.database, service.settings, day)
 
     @app.get("/api/v1/sentiment/overview")
     async def sentiment_overview():

@@ -78,6 +78,13 @@ class Settings:
     public_base_url: str = "https://stock.bnken.com"
     log_level: str = "INFO"
 
+    ccw_api_key: str = field(default="", repr=False)
+    ccw_base_url: str = "https://api.codingchangeworld.com/api/v1/page"
+    ccw_radar_enabled: bool = False
+    ccw_backup_enabled: bool = False
+    ccw_daily_budget: int = 55
+    radar_enabled: bool = True
+
     @classmethod
     def from_env(cls, require_secrets: bool = True) -> Settings:
         load_dotenv()
@@ -111,6 +118,14 @@ class Settings:
             raise RuntimeError("Missing required environment variable: APP_API_TOKEN")
         return cls(
             tushare_token=token,
+            ccw_api_key=os.getenv("CCW_API_KEY", "").strip(),
+            ccw_base_url=os.getenv(
+                "CCW_BASE_URL", "https://api.codingchangeworld.com/api/v1/page"
+            ).strip().rstrip("/"),
+            ccw_radar_enabled=_env_bool("CCW_RADAR_ENABLED", False),
+            ccw_backup_enabled=_env_bool("CCW_BACKUP_ENABLED", False),
+            ccw_daily_budget=int(os.getenv("CCW_DAILY_BUDGET", "55")),
+            radar_enabled=_env_bool("STOCKTOPIC_RADAR_ENABLED", True),
             db_path=db_path,
             archive_dir=archive_dir,
             tushare_mcp_url=mcp_url,

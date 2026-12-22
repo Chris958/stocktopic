@@ -17,6 +17,16 @@ SCRIPT = """
 <script>
 const samples = __SAMPLES__;
 window.fetch = async url => {
+  if (url.endsWith('/radar')) {
+    const members = ['600001.SH','600002.SH'].map(code => ({
+      name:'<img src=x>', code, sources:['clszt'], height:2, verified:true, evidence:'涨停原因'
+    }));
+    return {ok:true, json:async () => ({state:'stale', ccw_active:true, calls:5, budget:55,
+      job:{ok:false, sources:{clszt:'stale'}}, snapshot:{
+        day:'20261221', slot:'10:05', pool_size:2,
+        themes:[{name:'机器人', phase:'早期观察', direct:2, count:2, members}]
+      }})};
+  }
   if (url.endsWith('/sentiment/overview')) {
     return {ok:true, json:async () => ({selected:samples[0].selected,
       status:{latest:'20261221', complete:false}, trend:samples[0].history})};
@@ -31,6 +41,11 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 50));
 window.addEventListener('load', async () => {
   try {
     await tick();
+    const radar = document.getElementById('marketRadar');
+    if (!radar.offsetWidth || !radar.textContent.includes('最近采集失败') ||
+        radar.querySelector('img')) throw Error('radar state or escaping');
+    radar.querySelector('summary').click();
+    if (!radar.querySelector('li').offsetWidth) throw Error('radar expansion');
     const panel = document.getElementById('sentimentOverview');
     if (!panel.offsetWidth || !panel.textContent.includes('2026-12-18 收盘')
         || !panel.textContent.includes('2026-12-21 数据待补')
