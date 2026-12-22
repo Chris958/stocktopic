@@ -3,12 +3,15 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from multiprocessing import get_context
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
@@ -50,6 +53,15 @@ def http_error(code):
     return urllib.error.HTTPError("unused", code, "redacted", {"Retry-After": "90"}, io.BytesIO())
 
 
+def burst(cfg, endpoint):
+    # Exercise independent CLI/service connections without using supplier credentials.
+    with patch("stocktopic.providers.ccw.VENDOR_HTTP", endpoint):
+        client = Client(cfg, Database(cfg.db_path, cfg.archive_dir))
+        preflight(cfg)
+        for _ in range(6):
+            client.get("clszt", {})
+
+
 class CCWTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -61,6 +73,60 @@ class CCWTests(unittest.TestCase):
                             ccw_api_key=TOKEN, ccw_radar_enabled=True, ccw_overview_enabled=True)
         self.client = Client(self.cfg, self.db)
         self.plain = replace(self.cfg, ccw_allow_http=True, ccw_base_url=VENDOR_HTTP)
+
+    def test_shared_rolling_window_across_processes(self):
+        arrivals = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                arrivals.append(time.monotonic())
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"status_msg":"success","data":{}}')
+
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            endpoint = f"http://127.0.0.1:{server.server_port}/api/v1/page"
+            cfg = replace(self.plain, ccw_base_url=endpoint)
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with ProcessPoolExecutor(3, mp_context=get_context("spawn")) as pool:
+                    jobs = [pool.submit(burst, cfg, endpoint) for _ in range(3)]
+                    for job in jobs:
+                        job.result(timeout=30)
+            finally:
+                server.shutdown()
+                worker.join()
+        self.assertEqual(len(arrivals), 21)
+        for index in range(9, len(arrivals)):
+            self.assertGreaterEqual(arrivals[index] - arrivals[index - 9], 1)
+        with self.db.connect() as con:
+            self.assertEqual(con.execute("SELECT sum(calls) FROM ccw_usage").fetchone()[0], 18)
+
+    def test_failed_attempts_share_window_across_second_boundary(self):
+        clock = [100.95]
+
+        def wait(seconds):
+            clock[0] += seconds
+
+        with (
+            patch("time.monotonic", side_effect=lambda: clock[0]),
+            patch("time.sleep", side_effect=wait) as sleep,
+            patch("urllib.request.build_opener") as factory,
+        ):
+            factory.return_value.open.side_effect = TimeoutError()
+            for _ in range(9):
+                with self.assertRaisesRegex(CCWError, "timeout"):
+                    self.client.get("clszt", {})
+            sleep.assert_not_called()
+            clock[0] = 101.05
+            with self.assertRaisesRegex(CCWError, "timeout"):
+                preflight(self.cfg)
+            self.assertAlmostEqual(clock[0], 101.95)
+            self.assertEqual(factory.return_value.open.call_count, 10)
 
     def test_exact_http_destination_and_no_redirect(self):
         for suffix in ("/", "?next=https://example.org", "#x", "/../page", "@example.org"):
@@ -227,6 +293,7 @@ class CCWTests(unittest.TestCase):
             cli.status(cfg)
             connect.assert_called_once_with("127.0.0.1", cfg.port, timeout=10)
         self.assertIn("waiting", out.getvalue())
+        self.assertIn("每秒最多 9 次", out.getvalue())
         self.assertNotIn("private-local", out.getvalue())
         self.assertNotIn(TOKEN, out.getvalue())
 
@@ -320,7 +387,7 @@ class CCWTests(unittest.TestCase):
             with self.assertRaises(SystemExit), redirect_stdout(io.StringIO()):
                 cli.choose_endpoint(self.cfg, True)
             check.assert_not_called()
-        args = SimpleNamespace(backup=False, http=True, budget=180)
+        args = SimpleNamespace(backup=False, http=True)
         output = io.StringIO()
         with (
             patch.object(cli.sys.stdin, "isatty", return_value=True),

@@ -8,7 +8,7 @@
   const errors = {http_404:'尚未发布', https_required:'传输协议未获允许',
     tls_error:'TLS 连接失败', invalid_certificate:'证书校验失败', timeout:'超时',
     connection_failed:'连接失败', provider_error:'上游返回异常', not_json:'响应格式异常',
-    no_current_themes:'无当日数据', redirect_blocked:'已阻止重定向', unavailable:'暂不可用', unverified:'未通过', daily_budget:'配额暂停',
+    no_current_themes:'无当日数据', redirect_blocked:'已阻止重定向', unavailable:'暂不可用', unverified:'未通过', rate_store_unavailable:'无法读写限流记录',
     wrong_date:'日期不符', time_unverified:'时间待核实', stale:'过期', adapter_required:'需源站适配',
     http_401:'鉴权失败', http_403:'权限不足', http_429:'限流', empty_unverified:'返回空表'};
   let pending = false, generation = 0, previous = '';
@@ -75,8 +75,9 @@
       '</b></header><p>' + esc(timing) + '</p>' + transport + warning + list +
       providerThemes(r.market?.tck) + heatPanel(r.heat) + '<footer>' +
       esc(sources) + '<p>' + (r.ccw_active ? 'CCW 盘中已启用' + (r.transport === 'https' ? ' · HTTPS' : '') : 'CCW 盘中未启用') +
-      (r.backup ? ' · 日线备源已启用' : '') + ' · 本机今日请求 ' + esc(r.calls) + '/' + esc(r.budget) +
-      (r.blocked ? ' · 今日已暂停' : '') + ' · 仅观察，未自动入池或下单</p></footer>';
+      (r.backup ? ' · 日线备源已启用' : '') + ' · 本机今日请求 ' + esc(r.calls) + ' 次' +
+      (r.requests_per_second ? ' · 每秒最多 ' + esc(r.requests_per_second) + ' 次，无每日上限' : '') +
+      (r.blocked ? ' · 供应商请求已暂停' : '') + ' · 仅观察，未自动入池或下单</p></footer>';
     root.querySelectorAll('details').forEach(d => { d.open = open.has(d.dataset.theme); });
   }
   window.clearRadar = () => {

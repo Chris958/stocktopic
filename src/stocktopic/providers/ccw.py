@@ -4,11 +4,13 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import sqlite3
 import ssl
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 
@@ -56,12 +58,58 @@ def opener():
     )
 
 
+REQUESTS_PER_SECOND = 9
+
+
+@contextmanager
+def request_slot(cfg):
+    """Share nine slots across processes, including credential-free checks.
+
+    Keep a slot until one second after open returns or fails. This also covers
+    delayed connects. No database lock is held during sleep or network I/O.
+    """
+    path = cfg.db_path.resolve()
+    gate = path.with_name(path.name + ".ccw-rate.sqlite3")
+    try:
+        gate.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(gate, timeout=10)) as con:
+            con.execute("CREATE TABLE IF NOT EXISTS slots ("
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, started REAL, finished REAL)")
+            while True:
+                with con:
+                    con.execute("BEGIN IMMEDIATE")
+                    now = time.monotonic()
+                    # Recover abandoned slots after a crash or system reboot.
+                    con.execute("DELETE FROM slots WHERE finished <= ? OR started > ? "
+                                "OR (finished IS NULL AND started <= ?)",
+                                (now - 1, now, now - 60))
+                    count, first = con.execute(
+                        "SELECT count(*), min(finished) FROM slots"
+                    ).fetchone()
+                    if count < REQUESTS_PER_SECOND:
+                        ticket = con.execute(
+                            "INSERT INTO slots(started) VALUES(?)", (now,)
+                        ).lastrowid
+                        break
+                time.sleep(max(0.001, first + 1 - now) if first is not None else 0.05)
+            try:
+                yield
+            finally:
+                with con:
+                    con.execute("UPDATE slots SET finished=? WHERE id=?",
+                                (time.monotonic(), ticket))
+    except sqlite3.Error:
+        raise CCWError("rate_store_unavailable") from None
+
+
 def preflight(cfg):
     """Probe a public endpoint without credentials, including on initial setup."""
     transport(cfg)
     url = cfg.ccw_base_url + "/clszt/?mode=realtime"
     try:
-        with opener().open(urllib.request.Request(url), timeout=6) as response:
+        with request_slot(cfg):
+            handle = opener().open(urllib.request.Request(url), timeout=6)
+        with handle as response:
             body = json.loads(response.read(65536))
         if not isinstance(body, dict) or "status_msg" not in body:
             raise CCWError("not_api")
@@ -175,13 +223,10 @@ class Client:
             ).fetchone()
             if pause and not (validating and pause[0] in ("http_401", "http_403")):
                 raise CCWError(pause[0])
-            con.execute("INSERT OR IGNORE INTO ccw_usage(day,calls) VALUES(?,0)", (day,))
-            used = con.execute(
-                "UPDATE ccw_usage SET calls=calls+1 WHERE day=? AND blocked=0 AND calls<?",
-                (day, self.settings.ccw_daily_budget),
+            con.execute(
+                "INSERT INTO ccw_usage(day,calls) VALUES(?,1) "
+                "ON CONFLICT(day) DO UPDATE SET calls=calls+1", (day,)
             )
-            if not used.rowcount:
-                raise CCWError("daily_budget")
 
     def get(self, key, params, *, day=None, now=None, validating=False):
         cfg = self.settings
@@ -191,11 +236,13 @@ class Client:
         path = f"{cfg.ccw_base_url}/{key}/?" + urllib.parse.urlencode(params)
         req = urllib.request.Request(path, headers={"Accept": "application/json"})
         req.add_unredirected_header("X-API-Key", cfg.ccw_api_key)
-        now_cn = MarketClock.china_now()
         scope = key + "/" + str(params.get("mode", ""))
-        self.reserve(now_cn.date().isoformat(), scope, validating)
         try:
-            with opener().open(req, timeout=12) as response:
+            with request_slot(cfg):
+                now_cn = MarketClock.china_now()
+                self.reserve(now_cn.date().isoformat(), scope, validating)
+                handle = opener().open(req, timeout=12)
+            with handle as response:
                 raw = response.read(16_000_001)
             if len(raw) > 16_000_000:
                 raise CCWError("oversize")

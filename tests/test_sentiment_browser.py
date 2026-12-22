@@ -21,7 +21,8 @@ window.fetch = async url => {
     const members = ['600001.SH','600002.SH'].map(code => ({
       name:'<img src=x>', code, sources:['clszt'], height:2, verified:true, evidence:'涨停原因'
     }));
-    return {ok:true, json:async () => ({state:'stale', ccw_active:true, calls:5, budget:55,
+    return {ok:true, json:async () => ({state:'stale', ccw_active:true, calls:5,
+      requests_per_second:9,
       transport:'http',market:{tck:{day:'20261221',slot:'10:00',state:'live',
         items:[{name:'示例题材',heat:0,limit_up:0,time:'10:00:00'}]}},
       heat:{day:'20261221', time:'10:00:00', groups:[
@@ -47,6 +48,7 @@ window.addEventListener('load', async () => {
     await tick();
     const radar = document.getElementById('marketRadar');
     if (!radar.offsetWidth || !radar.textContent.includes('最近采集失败') ||
+        !radar.textContent.includes('每秒最多 9 次，无每日上限') ||
         radar.querySelector('img')) throw Error('radar state or escaping');
     radar.querySelector('summary').click();
     if (!radar.querySelector('li').offsetWidth) throw Error('radar expansion');

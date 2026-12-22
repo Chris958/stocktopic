@@ -84,7 +84,6 @@ class Settings:
     ccw_backup_enabled: bool = False
     ccw_allow_http: bool = False
     ccw_overview_enabled: bool = False
-    ccw_daily_budget: int = 180
     radar_enabled: bool = True
 
     @classmethod
@@ -128,7 +127,6 @@ class Settings:
             ccw_backup_enabled=_env_bool("CCW_BACKUP_ENABLED", False),
             ccw_allow_http=_env_bool("CCW_ALLOW_HTTP", False),
             ccw_overview_enabled=_env_bool("CCW_OVERVIEW_ENABLED", False),
-            ccw_daily_budget=int(os.getenv("CCW_DAILY_BUDGET", "180")),
             radar_enabled=_env_bool("STOCKTOPIC_RADAR_ENABLED", True),
             db_path=db_path,
             archive_dir=archive_dir,

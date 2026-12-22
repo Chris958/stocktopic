@@ -61,7 +61,7 @@ class RadarTests(unittest.TestCase):
             with self.assertRaises(CCWError):
                 checked(dict(body, data={**body["data"], **invalid}), "clszt", DAY, NOW)
 
-    def test_request_budget_and_no_http(self):
+    def test_no_daily_cap_and_no_http(self):
         with self.assertRaisesRegex(CCWError, "https_required"):
             Client(replace(self.cfg, ccw_base_url="http://invalid"), self.db).get("rx", {})
         self.assertNotIn("fake-only", repr(self.cfg))
@@ -70,15 +70,18 @@ class RadarTests(unittest.TestCase):
             opened = opener.open.return_value.__enter__.return_value
             body = {"status_msg": "success", "data": {"date": "2026-12-22", "rows": ROWS}}
             opened.read.return_value = json.dumps(body).encode()
-            client = Client(replace(self.cfg, ccw_daily_budget=1), self.db)
-            self.assertEqual(client.pool(DAY, NOW)[0], ROWS)
+            client = self.client
+            with self.db.connect() as con:
+                con.execute("INSERT INTO ccw_usage(day,calls) VALUES(?,180)", ("2026-12-22",))
+            with patch("stocktopic.providers.ccw.MarketClock.china_now", return_value=NOW):
+                self.assertEqual(client.pool(DAY, NOW)[0], ROWS)
+                client.pool(DAY, NOW)
             req = opener.open.call_args.args[0]
             self.assertTrue(req.full_url.endswith("/clszt/?mode=realtime"))
             self.assertNotIn("fake-only", req.full_url)
             self.assertEqual(req.get_header("X-api-key"), "fake-only")
-            with self.assertRaisesRegex(CCWError, "daily_budget"):
-                client.pool(DAY, NOW)
-            opener.open.assert_called_once()
+            self.assertEqual(opener.open.call_count, 2)
+            self.assertEqual(read(self.db, self.cfg, now=NOW)["calls"], 182)
 
     def test_market_first(self):
         invalid = [{"代码": "300001"}, {"代码": "688001"}, {"代码": "600002", "名称": "*ST某"}]

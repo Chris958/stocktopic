@@ -52,7 +52,7 @@
     if (!data || day) return '';
     const state = {waiting:'等待盘中数据', live:'盘中更新', unverified:'时间待核实', stale:'历史快照'};
     const errors = {http_401:'密钥或 IP 校验失败', http_403:'套餐未授权', http_404:'尚未发布',
-      http_429:'供应商限流', daily_budget:'今日预算已用完', stale:'上游数据过期'};
+      http_429:'供应商限流', rate_store_unavailable:'无法读写限流记录', stale:'上游数据过期'};
     const issue = data.error ? ' · ' + esc(errors[data.error] || data.error) : '';
     const timing = data.slot ? ' · ' + esc(data.slot) : '';
     const stats = data.slot ? '<dl class="sm-cards">' +

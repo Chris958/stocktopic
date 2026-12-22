@@ -30,7 +30,7 @@ HINTS = {
     "http_404": "当日尚无可用数据，可在开盘后再试",
     "http_429": "上游限流或额度不足，请稍后再试",
     "not_json": "没有收到 JSON，请核对服务地址",
-    "daily_budget": "本机今日调用预算不足",
+    "rate_store_unavailable": "无法读写限流记录，请检查数据目录权限和磁盘空间",
     "invalid_certificate": "证书校验失败，请检查网络与系统时间，未关闭证书校验",
     "adapter_required": "接口只返回源站配置，尚未获取实际行情",
     "not_configured": "请先完成密钥配置",
@@ -70,12 +70,7 @@ def configure(cfg, db, args, values):
     key = getpass.getpass("输入 CCW Token，回车保留原值 ").strip() or values.get("CCW_API_KEY")
     if not key or not key.isascii() or not key.isprintable() or any(c in key for c in "'\" "):
         raise SystemExit("密钥为空或含无效字符")
-    budget = args.budget if args.budget is not None else cfg.ccw_daily_budget
-    if budget < 1:
-        raise SystemExit("CCW_DAILY_BUDGET 必须大于 0")
-    if budget < 155:
-        print("当前预算可能无法覆盖全天三个实时接口。可添加 --budget 180。")
-    client = Client(replace(chosen, ccw_api_key=key, ccw_daily_budget=budget), db)
+    client = Client(replace(chosen, ccw_api_key=key), db)
     today = MarketClock.china_now().strftime("%Y%m%d")
     prior = db.previous_trade_date(today)
     params = {"mode": "history", "date": date.fromisoformat(prior).isoformat()} if prior else {
@@ -90,7 +85,7 @@ def configure(cfg, db, args, values):
         "CCW_API_KEY": key, "CCW_BASE_URL": chosen.ccw_base_url,
         "CCW_ALLOW_HTTP": str(plain).lower(), "CCW_RADAR_ENABLED": "true",
         "CCW_OVERVIEW_ENABLED": "true", "STOCKTOPIC_RADAR_ENABLED": "true",
-        "CCW_BACKUP_ENABLED": str(args.backup).lower(), "CCW_DAILY_BUDGET": str(budget),
+        "CCW_BACKUP_ENABLED": str(args.backup).lower(),
         "STOCKTOPIC_RT_K_OPT_IN": "false", "TUSHARE_RT_K_ENABLED": "false",
     })
     with db.connect() as con:
@@ -101,7 +96,7 @@ def configure(cfg, db, args, values):
 
 
 def status(cfg):
-    """Inspect the running local service without consuming the provider budget."""
+    """Inspect the running local service without sending a provider request."""
     if not cfg.app_api_token:
         raise SystemExit("缺少本机 APP_API_TOKEN")
     conn = http.client.HTTPConnection("127.0.0.1", cfg.port, timeout=10)
@@ -119,7 +114,11 @@ def status(cfg):
     job = info.get("job") or {}
     snap = info.get("snapshot") or {}
     print("雷达", info["state"], "传输", info["transport"],
-          "本机今日请求", info["calls"], "/", info["budget"])
+          "本机今日请求", info["calls"], "次", end=" ")
+    if info.get("requests_per_second"):
+        print("无每日上限，每秒最多", info["requests_per_second"], "次")
+    else:
+        print("旧版每日上限", info.get("budget", "—"))
     print("最近任务", job.get("at"), "复盘啦模式", job.get("fplztyy_mode") or "—",
           job.get("sources", {}))
     if job.get("kept_close"):
@@ -140,7 +139,6 @@ def main():
     parser.add_argument("--date", type=date.fromisoformat)
     parser.add_argument("--backup", action="store_true")
     parser.add_argument("--http", action="store_true", help="仅在本机确认明文风险后启用")
-    parser.add_argument("--budget", type=int)
     args = parser.parse_args()
     os.chdir(APP_DIR)
     values = read_values()

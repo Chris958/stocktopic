@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from .ccw_market import read_market, sample
 from .market_clock import MarketClock
-from .providers.ccw import CCWError, Client, transport
+from .providers.ccw import REQUESTS_PER_SECOND, CCWError, Client, transport
 from .radar import discover, heat_groups, hot_snapshot
 
 STATUS = "radar_job_v1"
@@ -208,8 +208,12 @@ def read(db, cfg, day=None, now=None):
             "SELECT payload FROM radar_snapshots WHERE (? IS NULL OR day=?) "
             "ORDER BY day DESC, slot DESC LIMIT 1", (day, day)
         ).fetchone()
-        usage = con.execute("SELECT calls,blocked FROM ccw_usage WHERE day=?",
+        usage = con.execute("SELECT calls FROM ccw_usage WHERE day=?",
                             (now.date().isoformat(),)).fetchone()
+        paused = con.execute(
+            "SELECT 1 FROM ccw_pauses WHERE scope='*' AND resume_at>?",
+            (int(now.timestamp()),),
+        ).fetchone()
     data = json.loads(row[0]) if row else None
     job = json.loads(db.get_metadata(STATUS) or "{}")
     active = bool(cfg.radar_enabled and cfg.ccw_radar_enabled and cfg.ccw_api_key)
@@ -240,8 +244,8 @@ def read(db, cfg, day=None, now=None):
             "heat": heat,
             "job": job, "ccw_active": active, "backup": bool(
                 cfg.ccw_backup_enabled and cfg.ccw_api_key and protocol == "https"
-            ), "budget": cfg.ccw_daily_budget, "calls": usage[0] if usage else 0,
-            "blocked": bool(usage and usage[1])}
+            ), "requests_per_second": REQUESTS_PER_SECOND, "calls": usage[0] if usage else 0,
+            "blocked": bool(paused)}
 
 
 async def run_radar(service):
