@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi.testclient import TestClient
@@ -106,6 +107,63 @@ class BoardTests(unittest.TestCase):
             page.side_effect = [(4, self.rows[:2])]
             with self.assertRaisesRegex(CCWError, "partial_page"):
                 list(em.pages("eastmoney_https"))
+
+    def test_gateway_failure_retries_only_affected_page(self):
+        progress, retry = {}, Mock()
+        with (patch.object(em, "SIZE", 2), patch.object(em.time, "sleep") as sleep,
+              patch.object(em, "read_page") as page):
+            page.side_effect = [CCWError("http_502"), (4, self.rows[:2]),
+                                CCWError("http_503"), CCWError("timeout"), (4, self.rows[2:])]
+            batches = list(em.pages("eastmoney_https", progress=progress, on_retry=retry))
+            self.assertEqual(batches, [self.rows[:2], self.rows[2:]])
+            self.assertEqual([c.args[0] for c in page.call_args_list], [1, 1, 2, 2, 2])
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [2, 1, 2, 5])
+            self.assertEqual(progress["retries"], 3)
+            self.assertEqual(retry.call_count, 3)
+
+    def test_persistent_502_and_no_partial_snapshot(self):
+        with (patch.object(em, "SIZE", 2), patch.object(em.time, "sleep"),
+              patch.object(em, "read_page") as page, patch.object(b, "profile", return_value={})):
+            page.side_effect = [(4, self.rows[:2])] + [CCWError("http_502")] * 3
+            b.tick(self.db, self.cfg, NOW)
+            result = b.read(self.db, self.cfg, NOW)
+            self.assertEqual(result["state"], "failed")
+            self.assertNotIn("snapshot", result)
+            self.assertEqual(result["job"]["page"], 2)
+            self.assertEqual(result["job"]["attempt"], 3)
+            self.assertEqual(result["job"]["error"], "http_502")
+            self.assertEqual(page.call_count, 4)
+
+    def test_no_retries_for_refusal_or_invalid_data(self):
+        for reason in ("http_403", "http_429", "invalid_certificate", "bad_payload", "tls_error"):
+            with (patch.object(em, "read_page", side_effect=CCWError(reason)) as page,
+                  patch.object(em.time, "sleep") as sleep):
+                with self.assertRaisesRegex(CCWError, reason):
+                    list(em.pages("eastmoney_https"))
+                page.assert_called_once()
+                sleep.assert_not_called()
+        with patch.object(em, "opener") as factory:
+            opened = factory.return_value.open
+            opened.side_effect = HTTPError("unused", 503, "busy", {"Retry-After": "60"}, None)
+            with self.assertRaisesRegex(CCWError, "http_503"):
+                list(em.pages("eastmoney_https"))
+            opened.assert_called_once()
+
+    def test_retry_budget_and_scan_deadline(self):
+        with (patch.object(em, "SIZE", 1), patch.object(em.time, "sleep") as sleep,
+              patch.object(em, "read_page") as page):
+            page.side_effect = [CCWError("http_502"), CCWError("http_502"), (4, [self.rows[0]]),
+                                CCWError("http_504"), CCWError("timeout"), (4, [self.rows[1]]),
+                                CCWError("http_502")]
+            with self.assertRaisesRegex(CCWError, "http_502"):
+                list(em.pages("eastmoney_https"))
+            self.assertEqual(page.call_count, 7)
+            sleep.reset_mock()
+            page.side_effect = CCWError("http_502")
+            with (patch.object(em.time, "monotonic", side_effect=[0, 1, 149]),
+                  self.assertRaisesRegex(CCWError, "scan_timeout")):
+                list(em.pages("eastmoney_https"))
+            sleep.assert_not_called()
 
     def test_breadth_limits_and_bad_batches(self):
         stats = {}

@@ -119,7 +119,7 @@ def tick(db, cfg, now=None):
         # A later page can legitimately be more than 60s newer than the first.
         # Evaluate the whole batch at arrival, still enforcing the 10-minute TTL.
         batches = []
-        for batch in pages(stats["source"]):
+        for batch in pages(stats["source"], progress=stats):
             batches.append(batch)
             stats["pages"] = len(batches)
         finished = MarketClock.normalize(now or MarketClock.china_now())

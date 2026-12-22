@@ -1,6 +1,7 @@
 """Read-only mainland quotes. Never interpret or forward vendor code or credentials."""
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import re
@@ -24,6 +25,13 @@ FIELDS = {
 }
 SIZE = 100
 MAX_PAGES = 80
+RETRY_DELAYS = (2, 5)
+MAX_EXTRA_REQUESTS = 4
+TRANSIENT = {"http_502", "http_503", "http_504", "timeout", "connection_failed"}
+
+
+class SourceWait(CCWError):
+    """A server-provided Retry-After takes precedence over local retries."""
 
 
 def describe(data):
@@ -84,11 +92,12 @@ def read_page(page, source="eastmoney_https"):
             raise CCWError("oversize")
         body = json.loads(raw)
     except urllib.error.HTTPError as exc:
+        error = SourceWait if (exc.headers or {}).get("Retry-After") else CCWError
         exc.close()
-        raise CCWError(f"http_{exc.code}") from None
+        raise error(f"http_{exc.code}") from None
     except CCWError:
         raise
-    except (OSError, ValueError) as exc:
+    except (OSError, http.client.HTTPException, ValueError) as exc:
         raise CCWError(network_error(exc)) from None
     data = body.get("data") if isinstance(body, dict) and body.get("rc") == 0 else None
     if not isinstance(data, dict) or type(data.get("total")) is not int:
@@ -101,18 +110,47 @@ def read_page(page, source="eastmoney_https"):
     return data["total"], rows
 
 
-def pages(source):
-    """Code order, capped sequential pagination, no retries or endpoint rotation."""
-    started = time.monotonic()
-    total, rows = read_page(1, source)
+def _request_page(page, source, deadline, progress, on_retry):
+    progress["page"] = page
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        if time.monotonic() >= deadline:
+            raise CCWError("scan_timeout")
+        progress["attempt"] = attempt + 1
+        try:
+            result = read_page(page, source)
+        except SourceWait:
+            raise
+        except CCWError as exc:
+            reason = str(exc)
+            if (reason not in TRANSIENT or attempt == len(RETRY_DELAYS)
+                    or progress["retries"] >= MAX_EXTRA_REQUESTS):
+                raise
+            delay = RETRY_DELAYS[attempt]
+            if time.monotonic() + delay >= deadline:
+                raise CCWError("scan_timeout") from None
+            if on_retry:
+                on_retry(page, reason, delay)
+            time.sleep(delay)
+            progress["retries"] += 1
+            continue
+        if time.monotonic() >= deadline:
+            raise CCWError("scan_timeout")
+        return result
+
+
+def pages(source, *, progress=None, on_retry=None):
+    """Retry only a failed page, on the same endpoint and within the scan deadline."""
+    progress = {} if progress is None else progress
+    progress["retries"] = 0
+    deadline = time.monotonic() + 150
+    total, rows = _request_page(1, source, deadline, progress, on_retry)
     if not 0 < total <= SIZE * MAX_PAGES:
         raise CCWError("bad_total")
+    progress["source_total"] = total
     for page in range(1, math.ceil(total / SIZE) + 1):
         if page > 1:
             time.sleep(1)
-            if time.monotonic() - started > 150:
-                raise CCWError("scan_timeout")
-            count, rows = read_page(page, source)
+            count, rows = _request_page(page, source, deadline, progress, on_retry)
             if count != total:
                 raise CCWError("total_changed")
         if len(rows) != min(SIZE, total - (page - 1) * SIZE):

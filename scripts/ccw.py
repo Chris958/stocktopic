@@ -22,7 +22,6 @@ from stocktopic.providers.board import (
     number,
     pages,
     profile,
-    read_page,
     route,
 )
 from stocktopic.providers.ccw import (
@@ -146,12 +145,19 @@ def status(cfg):
               "页数", job.get("pages", 0), "名单匹配", job.get("matched", 0),
               "有效", job.get("accepted", 0), "/", job.get("expected", "—"),
               "错误", job.get("error", "无"))
+        if job.get("retries") or (job.get("error") and job.get("page")):
+            print("最后请求页", job["page"], "本页尝试", job["attempt"],
+                  "整批重试", job["retries"])
         if job.get("rejected"):
             print("名单内未通过", job["rejected"])
         if board.get("snapshot"):
             print("最近合格快照", board["snapshot"]["finished"])
     for page, feed in info.get("market", {}).items():
         print(page, feed.get("state"), feed.get("slot") or "—", feed.get("error") or "")
+
+
+def show_retry(page, reason, delay):
+    print(f"东方财富第 {page} 页 {reason}，{delay} 秒后重试本页。", flush=True)
 
 
 def board_audit(db):
@@ -167,8 +173,10 @@ def board_audit(db):
     started = time.monotonic()
     matched = good = missing = outside_missing = 0
     print("盘后只读检查 · 东方财富 HTTPS · 当日", day, "本地主板", len(universe), flush=True)
+    progress = {}
     try:
-        for index, batch in enumerate(pages("eastmoney_https"), 1):
+        batches = pages("eastmoney_https", progress=progress, on_retry=show_retry)
+        for index, batch in enumerate(batches, 1):
             now = MarketClock.china_now()
             if now.strftime("%Y%m%d") != day:
                 raise CCWError("date_changed")
@@ -191,9 +199,15 @@ def board_audit(db):
             if index == 1 or index % 5 == 0:
                 print("已检查", index, "页", len(seen), "条，名单内匹配", matched, flush=True)
     except CCWError as exc:
-        raise SystemExit(f"检查中止 {exc}，已读取 {len(seen)} 条，不计算整批覆盖率。") from None
+        page = progress.get("page", "—")
+        attempt = progress.get("attempt", "—")
+        raise SystemExit(
+            f"东方财富 HTTPS 检查中止 {exc}，第 {page} 页，本页尝试 {attempt} 次，"
+            f"已读取 {len(seen)} 条，不计算整批覆盖率。"
+        ) from None
     expected = len(universe)
-    print("源站", len(seen), "条，耗时", round(time.monotonic()-started, 1), "秒")
+    print("源站", len(seen), "条，耗时", round(time.monotonic()-started, 1), "秒",
+          "整批重试", progress.get("retries", 0), "次")
     print("缺价合计", missing, "名单外", outside_missing, "名单内", missing-outside_missing)
     print("本地未匹配", expected-matched, "名单内未通过", dict(errors))
     print("当日字段合格", good, "/", expected, f"{good/expected:.2%}",
@@ -248,7 +262,9 @@ def main():
         desc = profile(client) if cfg.ccw_radar_enabled and cfg.ccw_api_key else {}
         source = route(desc)
         print("dcag 结构", desc, "取数路径", source, flush=True)
-        total, rows = read_page(1, source)
+        progress = {}
+        rows = next(pages(source, progress=progress, on_retry=show_retry))
+        total = progress["source_total"]
         stamps = sum(bool(number(r.get("f124"))) for r in rows)
         prices = sum(bool(number(r.get("f2"))) for r in rows)
         print("HTTPS 首页记录", len(rows), "源站总数", total, "有价格", prices,
