@@ -133,6 +133,7 @@ def status(cfg):
     if board:
         print("沪深主板", board["state"], "最近尝试", job.get("slot", "—"),
               "数据源", job.get("source", "—"), "dcag", job.get("dcag", {}),
+              "页数", job.get("pages", 0), "名单匹配", job.get("matched", 0),
               "有效", job.get("accepted", 0), "/", job.get("expected", "—"),
               "错误", job.get("error", "无"))
         if board.get("snapshot"):

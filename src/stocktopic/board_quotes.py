@@ -8,7 +8,6 @@ import shutil
 import sqlite3
 import zlib
 from contextlib import closing
-from datetime import datetime
 
 from .market_clock import MarketClock
 from .providers.board import identity, pages, profile, quote, route
@@ -37,7 +36,7 @@ def active(now):
 
 def summarize(universe, limits, batches, now, stats):
     seen, valid = set(), {}
-    stats.update(expected=len(universe), received=0, accepted=0, pages=0)
+    stats.update(expected=len(universe), received=0, matched=0, accepted=0, pages=0)
     for batch in batches:
         stats["pages"] += 1
         for raw in batch:
@@ -48,6 +47,7 @@ def summarize(universe, limits, batches, now, stats):
             stats["received"] += 1
             if code not in universe:
                 continue
+            stats["matched"] += 1
             row = quote(raw, code, universe[code]["name"], now)
             if row:
                 valid[code] = row
@@ -158,10 +158,11 @@ def read(db, cfg, now=None, *, include_rows=False):
         if not good:
             return {"state": job["state"], "job": job}
         data = json.loads(good[0])
-        fresh = (active(now) and job["state"] != "failed"
+        fresh = (active(now) and job["state"] == "ok"
                  and now.timestamp() - data["oldest"] <= 600
                  and data["newest"] <= now.timestamp() + 60)
-        result = {"state": "live" if fresh else "stale", "job": job, "snapshot": data}
+        state = "collecting" if job["state"] == "collecting" else "stale"
+        result = {"state": "live" if fresh else state, "job": job, "snapshot": data}
         if include_rows:
             result["rows"] = json.loads(zlib.decompress(good[1]))
         return result

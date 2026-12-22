@@ -156,6 +156,23 @@ class BoardTests(unittest.TestCase):
             self.assertNotIn("rows", client.get("/api/v1/radar").json()["board"])
             self.assertNotIn("dont-forward", str(data))
 
+    def test_radar_only_enriches_same_live_slot(self):
+        client = TestClient(create_app(self.cfg))
+        client.headers.update({"Authorization": "Bearer xyz"})
+        code = "600001.SH"
+        with (patch("stocktopic.api.read_radar") as radar,
+              patch("stocktopic.api.read_board") as feed):
+            for slot, status, expected in (("10:00", "live", True), ("10:05", "live", False),
+                                           ("10:00", "stale", False)):
+                radar.return_value = {"state": "live", "snapshot": {
+                    "day": DAY, "slot": "10:00", "themes": [{"members": [{"code": code}]}]}}
+                feed.return_value = {"state": status, "snapshot": {"day": DAY, "slot": slot},
+                                     "rows": {code: {"price": 10}}}
+                result = client.get("/api/v1/radar").json()
+                member = result["snapshot"]["themes"][0]["members"][0]
+                self.assertEqual("quote" in member, expected)
+                self.assertNotIn("rows", result["board"])
+
     def test_profile_never_prints_received_config(self):
         client = Mock()
         client.get.return_value = {"python_example": "secret", "tcp": "secret"}
