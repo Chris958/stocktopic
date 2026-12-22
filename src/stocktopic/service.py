@@ -1903,6 +1903,8 @@ class StockTopicService:
                 "tushare": True,
                 "tushare_transport": self.provider.transport,
                 "tushare_rt_k_enabled": self.settings.tushare_rt_k_enabled,
+                "ccw_radar": bool(self.settings.radar_enabled and self.settings.ccw_api_key
+                                  and self.settings.ccw_radar_enabled),
                 "openai": self.explainer.enabled,
                 "eastmoney_intraday": self.database.get_metadata("eastmoney_intraday_probe"),
                 "feishu_group_robot": self.notifier.enabled,

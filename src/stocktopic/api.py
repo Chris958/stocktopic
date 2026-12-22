@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .ccw_market import read_market
 from .config import Settings
 from .dashboard_diagnostics import (
     SCOPE_KEY,
@@ -188,7 +189,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/sentiment")
     async def sentiment(day: str | None = Query(None, pattern=r"^[0-9]{8}$")):
-        return await asyncio.to_thread(read_report, service.database, day)
+        report = await asyncio.to_thread(read_report, service.database, day)
+        if not day:
+            report["intraday"] = await asyncio.to_thread(
+                read_market, service.database, service.settings, service.clock.china_now()
+            )
+        return report
 
     @app.get("/sentiment")
     @app.get("/")

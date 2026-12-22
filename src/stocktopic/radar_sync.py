@@ -7,8 +7,9 @@ import logging
 import zlib
 from datetime import datetime, timedelta
 
+from .ccw_market import read_market, sample
 from .market_clock import MarketClock
-from .providers.ccw import CCWError, Client
+from .providers.ccw import CCWError, Client, transport
 from .radar import discover, heat_groups, hot_snapshot
 
 STATUS = "radar_job_v1"
@@ -63,7 +64,7 @@ def heat_watch(db, provider, now):
     return result
 
 
-def collect(db, provider, client, day, slot, now, watch=None):
+def collect(db, provider, client, day, slot, now, watch=None, enrich=False):
     live = slot != "close"
     status, sources = {}, {}
     stamp = None
@@ -99,6 +100,15 @@ def collect(db, provider, client, day, slot, now, watch=None):
             status["clszt"] = str(exc)
         except Exception:
             status["clszt"] = "unavailable"
+    if client and not live and enrich:
+        try:
+            reasons, _ = client.pool(day, key="fplztyy")
+            sources["fplztyy"] = reasons
+            status["fplztyy"] = "ok"
+        except CCWError as exc:
+            status["fplztyy"] = str(exc)
+        except Exception:
+            status["fplztyy"] = "unavailable"
     if not sources:
         return None, status
     try:
@@ -134,7 +144,7 @@ def tick(db, provider, cfg, now):
     if not day or not slot:
         return
     state = json.loads(db.get_metadata(STATUS) or "{}")
-    identity = [day, slot, bool(active)]
+    identity = [day, slot, bool(active), cfg.ccw_overview_enabled]
     if state.get("target") == identity:
         if state.get("ok") or (now - datetime.fromisoformat(state["at"])).total_seconds() < 600:
             return
@@ -146,7 +156,7 @@ def tick(db, provider, cfg, now):
         if existing and (not active or "clszt" in json.loads(existing[0])["sources"]):
             return
     client = Client(cfg, db) if active else None
-    data, health = collect(db, provider, client, day, slot, now, watch)
+    data, health = collect(db, provider, client, day, slot, now, watch, cfg.ccw_overview_enabled)
     if data:
         with db.connect() as con:
             con.execute("INSERT OR REPLACE INTO radar_snapshots VALUES (?,?,?)",
@@ -156,6 +166,8 @@ def tick(db, provider, cfg, now):
     db.set_metadata(STATUS, json.dumps({
         "target": identity, "ok": bool(data), "at": now.isoformat(), "sources": health,
     }))
+    if client and slot != "close" and cfg.ccw_overview_enabled:
+        sample(db, client, day, slot, now)
 
 
 def read(db, cfg, day=None, now=None):
@@ -188,10 +200,15 @@ def read(db, cfg, day=None, now=None):
     if heat.get("day") != now.strftime("%Y%m%d") or day and day != heat.get("day"):
         heat = {}
     heat.pop("ranks", None)
+    try:
+        protocol = transport(cfg) if active else "off"
+    except CCWError:
+        protocol = "blocked"
     return {"state": state if cfg.radar_enabled else "disabled", "snapshot": data,
+            "transport": protocol, "market": read_market(db, cfg, now, day),
             "heat": heat,
             "job": job, "ccw_active": active, "backup": bool(
-                cfg.ccw_backup_enabled and cfg.ccw_api_key
+                cfg.ccw_backup_enabled and cfg.ccw_api_key and protocol == "https"
             ), "budget": cfg.ccw_daily_budget, "calls": usage[0] if usage else 0,
             "blocked": bool(usage and usage[1])}
 

@@ -3,9 +3,12 @@
   const esc = escapeHtml;
   const states = {disabled:'已关闭', waiting:'等待数据', close:'收盘复盘', live:'盘中涨停池',
     unverified:'源时间待核实', stale:'历史快照 · 已停止更新'};
-  const names = {clszt:'财联社涨停', ths_hot:'同花顺热榜', limit_list_d:'Tushare 涨停',
+  const names = {fplztyy:'复盘啦原因', clszt:'财联社涨停', ths_hot:'同花顺热榜', limit_list_d:'Tushare 涨停',
     sentiment_inputs:'本地收盘', filter:'主板校验'};
-  const errors = {unavailable:'暂不可用', unverified:'未通过', daily_budget:'配额暂停',
+  const errors = {http_404:'尚未发布', https_required:'传输协议未获允许',
+    tls_error:'TLS 连接失败', invalid_certificate:'证书校验失败', timeout:'超时',
+    connection_failed:'连接失败', provider_error:'上游返回异常', not_json:'响应格式异常',
+    no_current_themes:'无当日数据', redirect_blocked:'已阻止重定向', unavailable:'暂不可用', unverified:'未通过', daily_budget:'配额暂停',
     wrong_date:'日期不符', time_unverified:'时间待核实', stale:'过期', adapter_required:'需源站适配',
     http_401:'鉴权失败', http_403:'权限不足', http_429:'限流', empty_unverified:'返回空表'};
   let pending = false, generation = 0, previous = '';
@@ -36,6 +39,19 @@
       '</strong></summary><p>同花顺分批更新，按同一榜单中共享概念的主板股数量排序。上榜不代表涨停。</p>' +
       (rows ? '<ol>' + rows + '</ol>' : '') + '</details>';
   }
+  function providerThemes(feed) {
+    if (!feed) return '';
+    const tag = {live:'盘中', stale:'历史快照', unverified:'时间待核实', waiting:'等待更新'};
+    const error = feed.error ? ' · ' + esc(errors[feed.error] || feed.error) : '';
+    const items = (feed.items || []).map(t =>
+      '<li><b>' + esc(t.name) + '</b><span>热度 ' + esc(t.heat ?? '—') +
+      ' · 涨停 ' + esc(t.limit_up ?? '—') + ' · ' + esc(t.time || '更新时间待核实') +
+      '</span></li>').join('');
+    return '<details class="radar-heat" data-theme="__vendor"><summary><b>CCW 题材热度</b><span>' +
+      esc(feed.day) + ' ' + esc(feed.slot || '') + error + '</span><strong>' +
+      esc(tag[feed.state]) + '</strong></summary><p>供应商口径，按热度展示前十个方向。下列家数不计入主板龙头排名。</p>' +
+      (items ? '<ol>' + items + '</ol>' : '') + '</details>';
+  }
   function render(r) {
     const s = r.snapshot;
     root.hidden = !states[r.state] || r.state === 'disabled';
@@ -47,6 +63,8 @@
     const timing = s ? [s.day, s.slot === 'close' ? '收盘' : s.slot, s.pool_size+' 只主板涨停',
       s.matched > 0 && s.matched+' 只多表匹配',
       s.timestamp && '源时间 '+s.timestamp, s.hot_time && '热榜 '+s.hot_time].filter(Boolean).join(' · ') : '';
+    const transport = r.transport === 'http' ? '<p class="radar-warn">HTTP 明文兼容模式 · 密钥与行情未加密，仅供观察</p>' :
+      r.transport === 'blocked' ? '<p class="radar-warn">连接地址未通过安全检查，请在 Mac 上重新配置。</p>' : '';
     const warning = r.job.ok === false ? '<p class="radar-warn">最近采集失败，保留上次有效数据。</p>' : '';
     const list = s?.themes?.length ? s.themes.slice(0,5).map(theme).join('') +
       (s.themes.length > 5 ? '<details data-theme="__more"><summary>其他 ' +
@@ -54,9 +72,10 @@
         s.themes.slice(5).map((t,i)=>theme(t,i+5)).join('') + '</details>' : '') :
       '<p>' + (s ? '当前快照中没有至少两只涨停股的共同方向。' : '尚无可核验的涨停池。') + '</p>';
     root.innerHTML = '<header><h3>热门题材 · 板块龙头候选</h3><b>' + esc(states[r.state]) +
-      '</b></header><p>' + esc(timing) + '</p>' + warning + list + heatPanel(r.heat) + '<footer>' +
-      esc(sources) + '<p>' + (r.ccw_active ? 'CCW 盘中已启用' : 'CCW 盘中未启用') +
-      (r.backup ? ' · 日线备源已启用' : '') + ' · 今日请求 ' + esc(r.calls) + '/' + esc(r.budget) +
+      '</b></header><p>' + esc(timing) + '</p>' + transport + warning + list +
+      providerThemes(r.market?.tck) + heatPanel(r.heat) + '<footer>' +
+      esc(sources) + '<p>' + (r.ccw_active ? 'CCW 盘中已启用' + (r.transport === 'https' ? ' · HTTPS' : '') : 'CCW 盘中未启用') +
+      (r.backup ? ' · 日线备源已启用' : '') + ' · 本机今日请求 ' + esc(r.calls) + '/' + esc(r.budget) +
       (r.blocked ? ' · 今日已暂停' : '') + ' · 仅观察，未自动入池或下单</p></footer>';
     root.querySelectorAll('details').forEach(d => { d.open = open.has(d.dataset.theme); });
   }

@@ -22,6 +22,8 @@ window.fetch = async url => {
       name:'<img src=x>', code, sources:['clszt'], height:2, verified:true, evidence:'涨停原因'
     }));
     return {ok:true, json:async () => ({state:'stale', ccw_active:true, calls:5, budget:55,
+      transport:'http',market:{tck:{day:'20261221',slot:'10:00',state:'live',
+        items:[{name:'示例题材',heat:0,limit_up:0,time:'10:00:00'}]}},
       heat:{day:'20261221', time:'10:00:00', groups:[
         {name:'人形机器人',count:2,stocks:[{rank:3,name:'示例'}]}]},
       job:{ok:false, sources:{clszt:'stale'}}, snapshot:{
@@ -48,7 +50,10 @@ window.addEventListener('load', async () => {
         radar.querySelector('img')) throw Error('radar state or escaping');
     radar.querySelector('summary').click();
     if (!radar.querySelector('li').offsetWidth) throw Error('radar expansion');
-    radar.querySelector('.radar-heat summary').click();
+    radar.querySelector('[data-theme="__vendor"] summary').click();
+    if (!radar.textContent.includes('热度 0') || !radar.textContent.includes('HTTP 明文'))
+      throw Error('source data');
+    radar.querySelector('[data-theme="__heat"] summary').click();
     if (!radar.textContent.includes('#3 示例')) throw Error('heat feed');
     const panel = document.getElementById('sentimentOverview');
     if (!panel.offsetWidth || !panel.textContent.includes('2026-12-18 收盘')
@@ -58,12 +63,15 @@ window.addEventListener('load', async () => {
     panel.querySelector('a').click();
     if (panel.offsetWidth) throw Error('duplicate summary');
     await tick();
+    if (!document.querySelector('#sm-live')?.textContent.includes('非 ST 涨停'))
+      throw Error('intraday');
     const select = document.querySelector('#sm-day');
     if (select.options.length !== 3) throw Error('missing dates');
     select.selectedIndex = 2;
     select.dispatchEvent(new Event('change', {bubbles:true}));
     await tick();
     const heading = document.querySelector('#sentiment h3').textContent;
+    if (document.querySelector('#sm-live')) throw Error('live data mixed into history');
     if (!heading.includes('2026-12-17')) throw Error('date switch');
     document.querySelector('#sm-ladder summary').click();
     const row = document.querySelector('#sm-ladder tbody td');
@@ -96,6 +104,8 @@ class SentimentBrowserTests(unittest.TestCase):
         history = [dict(stats, day="20261217", r=35), dict(stats, r=48, cycle="修复")]
         samples = [dict(selected=s, detail=detail, history=history, status={})
                    for s in reversed(history)]
+        samples[0]["intraday"] = {"scqx": {"day": "20261221", "slot": "10:00", "up": 10,
+                                              "down": 8, "state": "live", "limit_up": 0}}
         page = (STATIC / "index.html").read_text(encoding="utf-8")
         page = page.replace("/static/", STATIC.as_uri() + "/")
         script = SCRIPT.replace("__SAMPLES__", json.dumps(samples))

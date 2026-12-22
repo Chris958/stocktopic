@@ -1,18 +1,26 @@
 """Bounded, read-only access to documented CCW page responses."""
 from __future__ import annotations
 
+import http.client
 import json
 import re
+import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from email.utils import parsedate_to_datetime
 
 from ..http import TLS_CONTEXT
 from ..market_clock import MarketClock
 
 PAGES = {"trade_days", "trade_day", "rx", "m5", "clszt", "fplztyy", "scqx",
-         "jcgsyd", "dcag", "ag", "thsag", "clsag", "ggdd", "ggwt", "ggjj"}
+         "jcgsyd", "dcag", "ag", "thsag", "clsag", "ggdd", "ggwt", "ggjj", "tck"}
+
+
+VENDOR_HTTP = "http://api.codingchangeworld.com/api/v1/page"
+VENDOR_HTTPS = VENDOR_HTTP.replace("http:", "https:")
 
 
 class CCWError(ValueError):
@@ -22,6 +30,72 @@ class CCWError(ValueError):
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         raise CCWError("redirect_blocked")
+
+
+def transport(cfg):
+    base = cfg.ccw_base_url
+    if cfg.ccw_allow_http and base == VENDOR_HTTP:
+        return "http"
+    try:
+        url = urllib.parse.urlsplit(base)
+        if (url.scheme == "https" and url.hostname and url.username is None
+                and url.password is None and not url.query and not url.fragment
+                and not any(c in base for c in ("\\", " ", "\r", "\n", "\t"))
+                and url.port != 0):
+            return "https"
+    except ValueError:
+        pass
+    raise CCWError("https_required")
+
+
+def opener():
+    # Never inherit a proxy or forward the API header to another URL.
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), NoRedirect(),
+        urllib.request.HTTPSHandler(context=TLS_CONTEXT),
+    )
+
+
+def preflight(cfg):
+    """Probe a public endpoint without credentials, including on initial setup."""
+    transport(cfg)
+    url = cfg.ccw_base_url + "/clszt/?mode=realtime"
+    try:
+        with opener().open(urllib.request.Request(url), timeout=6) as response:
+            body = json.loads(response.read(65536))
+        if not isinstance(body, dict) or "status_msg" not in body:
+            raise CCWError("not_api")
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if exc.code not in (401, 403):
+            raise CCWError(f"http_{exc.code}") from None
+    except (OSError, http.client.HTTPException, json.JSONDecodeError, UnicodeError) as exc:
+        raise CCWError(network_error(exc)) from None
+
+
+def network_error(exc):
+    cause = getattr(exc, "reason", exc)
+    if isinstance(cause, ssl.SSLCertVerificationError):
+        return "invalid_certificate"
+    if isinstance(cause, ssl.SSLError):
+        return "tls_error"
+    if isinstance(cause, TimeoutError):
+        return "timeout"
+    if isinstance(cause, (json.JSONDecodeError, UnicodeError)):
+        return "not_json"
+    return "connection_failed"
+
+
+def retry_time(value):
+    now = int(time.time())
+    try:
+        delay = int(value)
+    except (ValueError, TypeError):
+        try:
+            delay = int(parsedate_to_datetime(value).timestamp()) - now
+        except (ValueError, TypeError, OverflowError, AttributeError):
+            delay = 300
+    return now + max(30, min(86400, delay))
 
 
 def code_of(value):
@@ -71,7 +145,7 @@ def checked(body, key, day=None, now=None):
         raise CCWError("stale")
     if day:
         dates = [str(data[k]).replace("-", "") for k in ("source_date", "date") if data.get(k)]
-        if any(d != day for d in dates) or (not dates and key not in {"rx", "m5"}):
+        if any(d != day for d in dates) or (not dates and key not in {"rx", "m5", "tck", "scqx"}):
             raise CCWError("wrong_date")
     if now:
         if data.get("mode", "realtime") != "realtime":
@@ -92,8 +166,15 @@ class Client:
         self.settings = settings
         self.db = db
 
-    def reserve(self, day):
+    def reserve(self, day, scope, validating=False):
         with self.db.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            pause = con.execute(
+                "SELECT reason FROM ccw_pauses WHERE scope IN ('*', ?) AND resume_at>? "
+                "ORDER BY resume_at DESC LIMIT 1", (scope, int(time.time())),
+            ).fetchone()
+            if pause and not (validating and pause[0] in ("http_401", "http_403")):
+                raise CCWError(pause[0])
             con.execute("INSERT OR IGNORE INTO ccw_usage(day,calls) VALUES(?,0)", (day,))
             used = con.execute(
                 "UPDATE ccw_usage SET calls=calls+1 WHERE day=? AND blocked=0 AND calls<?",
@@ -102,36 +183,48 @@ class Client:
             if not used.rowcount:
                 raise CCWError("daily_budget")
 
-    def get(self, key, params, *, day=None, now=None):
+    def get(self, key, params, *, day=None, now=None, validating=False):
         cfg = self.settings
         if not cfg.ccw_api_key or key not in PAGES:
             raise CCWError("not_configured")
-        url = urllib.parse.urlsplit(cfg.ccw_base_url)
-        if (url.scheme != "https" or not url.hostname or url.username or url.password
-                or url.query or url.fragment):
-            raise CCWError("https_required")
+        transport(cfg)
         path = f"{cfg.ccw_base_url}/{key}/?" + urllib.parse.urlencode(params)
-        req = urllib.request.Request(path, headers={"X-API-Key": cfg.ccw_api_key,
-                                                   "Accept": "application/json"})
-        opener = urllib.request.build_opener(
-            NoRedirect(), urllib.request.HTTPSHandler(context=TLS_CONTEXT)
-        )
-        today = MarketClock.china_now().date().isoformat()
-        self.reserve(today)
+        req = urllib.request.Request(path, headers={"Accept": "application/json"})
+        req.add_unredirected_header("X-API-Key", cfg.ccw_api_key)
+        now_cn = MarketClock.china_now()
+        scope = key + "/" + str(params.get("mode", ""))
+        self.reserve(now_cn.date().isoformat(), scope, validating)
         try:
-            with opener.open(req, timeout=12) as response:
+            with opener().open(req, timeout=12) as response:
                 raw = response.read(16_000_001)
             if len(raw) > 16_000_000:
                 raise CCWError("oversize")
             body = json.loads(raw)
         except urllib.error.HTTPError as exc:
-            if exc.code in (401, 403, 429):
+            exc.close()
+            if exc.code == 429 or (not validating and exc.code in (401, 403)):
+                tomorrow = (now_cn + timedelta(days=1)).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                )
+                until = (retry_time((exc.headers or {}).get("Retry-After"))
+                         if exc.code == 429 else int(tomorrow.timestamp()))
                 with self.db.connect() as con:
-                    con.execute("UPDATE ccw_usage SET blocked=1 WHERE day=?", (today,))
+                    con.execute(
+                        "INSERT OR REPLACE INTO ccw_pauses VALUES(?,?,?)",
+                        (scope if exc.code == 403 else "*", until, f"http_{exc.code}"),
+                    )
             raise CCWError(f"http_{exc.code}") from None
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            raise CCWError("connection_or_json") from None
-        return checked(body, key, day, now)
+        except (OSError, http.client.HTTPException, UnicodeError, json.JSONDecodeError) as exc:
+            raise CCWError(network_error(exc)) from None
+        # An upstream echo must not reach snapshots, diagnostics or the web UI.
+        if len(cfg.ccw_api_key) >= 6 and cfg.ccw_api_key in json.dumps(body, ensure_ascii=False):
+            raise CCWError("credential_echo")
+        data = checked(body, key, day, now)
+        if (key == "tck" and not data.get("date") and not data.get("source_date")
+                and not data.get("updated_at") and not data.get("fetched_at")):
+            if not all(row.get("updated_at") for row in table_rows(data)):
+                raise CCWError("wrong_date")
+        return data
 
     def pool(self, day, now=None, key="clszt"):
         args = {"mode": "realtime"} if now else {

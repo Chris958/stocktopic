@@ -1,8 +1,10 @@
-"""Local setup and credential-safe diagnostics. Never print URLs or response bodies."""
+"""Local CCW setup. Credentials are never arguments, URL components or console output."""
 import argparse
 import getpass
 import json
 import os
+import sys
+from dataclasses import replace
 from datetime import date
 
 from configure_integrations import APP_DIR, read_values, write_updates
@@ -10,35 +12,123 @@ from configure_integrations import APP_DIR, read_values, write_updates
 from stocktopic.config import Settings
 from stocktopic.db import Database
 from stocktopic.market_clock import MarketClock
-from stocktopic.providers.ccw import CCWError, Client, table_rows
+from stocktopic.providers.ccw import (
+    VENDOR_HTTP,
+    VENDOR_HTTPS,
+    CCWError,
+    Client,
+    preflight,
+    table_rows,
+    transport,
+)
+
+HINTS = {
+    "http_401": "密钥无效、过期或出口 IP 不在白名单内",
+    "http_403": "请核对本接口或查询模式的套餐权限",
+    "http_404": "当日尚无可用数据，可在开盘后再试",
+    "http_429": "上游限流或额度不足，请稍后再试",
+    "not_json": "没有收到 JSON，请核对服务地址",
+    "daily_budget": "本机今日调用预算不足",
+    "invalid_certificate": "证书校验失败，请检查网络与系统时间，未关闭证书校验",
+    "adapter_required": "接口只返回源站配置，尚未获取实际行情",
+    "not_configured": "请先完成密钥配置",
+}
+
+
+def choose_endpoint(cfg, use_http):
+    if not use_http:
+        url = cfg.ccw_base_url if cfg.ccw_base_url.startswith("https://") else VENDOR_HTTPS
+        secure = replace(cfg, ccw_api_key="", ccw_base_url=url, ccw_allow_http=False)
+        if url != VENDOR_HTTPS:
+            raise CCWError("check_custom_https_gateway")
+        try:
+            preflight(secure)
+            print("HTTPS 检测通过，后续请求将校验证书。")
+            return secure
+        except CCWError as exc:
+            print("HTTPS 无密钥探测结果", str(exc))
+            if str(exc) not in {"connection_failed", "tls_error", "timeout", "not_api"}:
+                raise
+    print("供应商文档列出 HTTP。启用后密钥和数据将明文传输，可能被截获或篡改。")
+    print("仅向 api.codingchangeworld.com 发送，禁用重定向、系统代理和收盘日线备源。")
+    if input("输入 HTTP 接受此风险，直接回车取消 ").strip() != "HTTP":
+        raise SystemExit("已取消，未发送密钥。")
+    plain = replace(cfg, ccw_api_key="", ccw_base_url=VENDOR_HTTP, ccw_allow_http=True)
+    preflight(plain)
+    return plain
+
+
+def configure(cfg, db, args, values):
+    if not sys.stdin.isatty():
+        raise SystemExit("请在 Mac 终端内运行，密钥不能通过命令行参数或管道提供。")
+    chosen = choose_endpoint(cfg, args.http)
+    plain = transport(chosen) == "http"
+    if args.backup and plain:
+        raise SystemExit("明文模式禁用收盘备源。请移除 --backup 后再配置。")
+    key = getpass.getpass("输入 CCW Token，回车保留原值 ").strip() or values.get("CCW_API_KEY")
+    if not key or not key.isascii() or not key.isprintable() or any(c in key for c in "'\" "):
+        raise SystemExit("密钥为空或含无效字符")
+    budget = args.budget if args.budget is not None else cfg.ccw_daily_budget
+    if budget < 1:
+        raise SystemExit("CCW_DAILY_BUDGET 必须大于 0")
+    if budget < 155:
+        print("当前预算可能无法覆盖全天三个实时接口。可添加 --budget 180。")
+    client = Client(replace(chosen, ccw_api_key=key, ccw_daily_budget=budget), db)
+    today = MarketClock.china_now().strftime("%Y%m%d")
+    prior = db.previous_trade_date(today)
+    params = {"mode": "history", "date": date.fromisoformat(prior).isoformat()} if prior else {
+        "mode": "realtime"
+    }
+    data = client.get("clszt", params, day=prior or None, validating=True)
+    rows = table_rows(data)
+    if not any(("代码" in r or "stock_code" in r) and "涨停原因" in r for r in rows):
+        raise CCWError("missing_pool_fields")
+    print("财联社涨停样本校验通过", params["mode"], "记录数", len(rows))
+    write_updates({
+        "CCW_API_KEY": key, "CCW_BASE_URL": chosen.ccw_base_url,
+        "CCW_ALLOW_HTTP": str(plain).lower(), "CCW_RADAR_ENABLED": "true",
+        "CCW_OVERVIEW_ENABLED": "true", "STOCKTOPIC_RADAR_ENABLED": "true",
+        "CCW_BACKUP_ENABLED": str(args.backup).lower(), "CCW_DAILY_BUDGET": str(budget),
+        "STOCKTOPIC_RT_K_OPT_IN": "false", "TUSHARE_RT_K_ENABLED": "false",
+    })
+    with db.connect() as con:
+        con.execute("DELETE FROM ccw_pauses WHERE reason IN ('http_401','http_403')")
+        con.execute("UPDATE ccw_usage SET blocked=0 WHERE day=?",
+                    (date.fromisoformat(today).isoformat(),))
+        con.execute("DELETE FROM metadata WHERE key='radar_job_v1'")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["configure", "probe", "disable"])
+    parser.add_argument("action", choices=["configure", "probe", "disable", "check"])
     parser.add_argument("--page", choices=["clszt", "dcag", "scqx", "rx", "fplztyy", "m5",
-                                           "ag", "thsag", "clsag", "trade_days"], default="clszt")
+                                           "ag", "thsag", "clsag", "trade_days", "tck"],
+                        default="clszt")
     parser.add_argument("--date", type=date.fromisoformat)
     parser.add_argument("--backup", action="store_true")
+    parser.add_argument("--http", action="store_true", help="仅在本机确认明文风险后启用")
+    parser.add_argument("--budget", type=int)
     args = parser.parse_args()
     os.chdir(APP_DIR)
     values = read_values()
     if args.action == "disable":
-        write_updates({"CCW_RADAR_ENABLED": "false", "CCW_BACKUP_ENABLED": "false"})
-        return
-    if args.action == "configure":
-        key = getpass.getpass("CCW API Key（回车保留原值） ").strip() or values.get("CCW_API_KEY")
-        if not key or not key.isascii() or not key.isprintable() or any(c in key for c in "'\" "):
-            raise SystemExit("密钥为空或含无效字符")
-        write_updates({"CCW_API_KEY": key, "CCW_RADAR_ENABLED": "true",
-                       "CCW_BACKUP_ENABLED": str(args.backup).lower(),
-                       "STOCKTOPIC_RT_K_OPT_IN": "false", "TUSHARE_RT_K_ENABLED": "false"})
+        write_updates({"CCW_RADAR_ENABLED": "false", "CCW_BACKUP_ENABLED": "false",
+                       "CCW_OVERVIEW_ENABLED": "false", "CCW_ALLOW_HTTP": "false",
+                       "CCW_BASE_URL": VENDOR_HTTPS})
         return
     cfg = Settings.from_env(require_secrets=False)
+    if args.action == "check":
+        preflight(replace(cfg, ccw_base_url=VENDOR_HTTPS, ccw_api_key="", ccw_allow_http=False))
+        print("供应商 HTTPS 端点可达。未使用密钥，权限待验证。")
+        return
     db = Database(cfg.db_path, cfg.archive_dir)
     if not db.path.is_file():
-        raise SystemExit("请先完成 V0.16 升级")
-    client = Client(cfg, db)
+        raise SystemExit("请先升级至 V0.17")
+    with db.connect() as con:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='ccw_pauses'").fetchone():
+            raise SystemExit("数据库尚未升级，请先启动 V0.17")
+    if args.action == "configure":
+        return configure(cfg, db, args, values)
     params = {}
     if args.page in {"rx", "m5"}:
         if not args.date:
@@ -48,21 +138,20 @@ def main():
         params = {"mode": "realtime"} if not args.date else {
             "mode": "history", "date": str(args.date),
         }
-    try:
-        now = MarketClock.china_now()
-        data = client.get(args.page, params)
-        rows = data.get("dates", []) if args.page == "trade_days" else table_rows(data)
-        print(json.dumps({"page": args.page, "rows": len(rows),
-                          "dated_today": data.get("date") == str(now.date()),
-                          "has_timestamp": bool(data.get("updated_at") or data.get("fetched_at")),
-                          "stock_code": any(isinstance(r, dict) and
-                                             ("代码" in r or "stock_code" in r or "code" in r)
-                                             for r in rows)}))
-    except CCWError as exc:
-        raise SystemExit(str(exc)) from None
-    except Exception:
-        raise SystemExit("请求或解析失败，请检查版本和配置") from None
+    data = Client(cfg, db).get(args.page, params)
+    rows = data.get("dates", []) if args.page == "trade_days" else table_rows(data)
+    print(json.dumps({"page": args.page, "rows": len(rows), "transport": transport(cfg),
+                      "dated_today": data.get("date") == str(MarketClock.china_now().date()),
+                      "has_timestamp": bool(data.get("updated_at") or data.get("fetched_at")),
+                      "stock_code": any(isinstance(r, dict) and
+                                         ("代码" in r or "stock_code" in r or "code" in r)
+                                         for r in rows)}))
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except CCWError as exc:
+        raise SystemExit(f"{exc} {HINTS.get(str(exc), '请核对服务地址、网络及权限')}") from None
+    except Exception:
+        raise SystemExit("配置或请求失败，请检查版本和本机配置。") from None

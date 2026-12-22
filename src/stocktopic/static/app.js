@@ -23,7 +23,7 @@ const state = {
 
 const views = {
   sentiment: {
-    kicker: '沪深主板 · 收盘复盘',
+    kicker: '盘中概览 · 主板收盘复盘',
     title: '市场情绪',
     description: '按交易日查看市场广度和连板接力。上海时间 16:10 后尝试更新，分数为历史分位，不代表胜率。'
   },

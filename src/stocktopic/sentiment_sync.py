@@ -330,6 +330,7 @@ async def run_worker(service):
             cfg = service.settings
             backup = Client(cfg, service.database) if (
                 cfg.ccw_backup_enabled and cfg.ccw_api_key
+                and cfg.ccw_base_url.startswith("https://")
             ) else None
             ok = await asyncio.to_thread(
                 sync, service.database, service.provider, service.clock.china_now(), stop.is_set,
