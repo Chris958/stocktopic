@@ -6,15 +6,25 @@ import json
 import os
 import sys
 import time
+from collections import Counter
 from dataclasses import replace
 from datetime import date
 
 from configure_integrations import APP_DIR, read_values, write_updates
 
+from stocktopic.board_quotes import MIN_COUNT, MIN_COVERAGE
 from stocktopic.config import Settings
 from stocktopic.db import Database
 from stocktopic.market_clock import MarketClock
-from stocktopic.providers.board import number, profile, read_page, route
+from stocktopic.providers.board import (
+    identity,
+    inspect_quote,
+    number,
+    pages,
+    profile,
+    read_page,
+    route,
+)
 from stocktopic.providers.ccw import (
     VENDOR_HTTP,
     VENDOR_HTTPS,
@@ -136,16 +146,65 @@ def status(cfg):
               "页数", job.get("pages", 0), "名单匹配", job.get("matched", 0),
               "有效", job.get("accepted", 0), "/", job.get("expected", "—"),
               "错误", job.get("error", "无"))
+        if job.get("rejected"):
+            print("名单内未通过", job["rejected"])
         if board.get("snapshot"):
             print("最近合格快照", board["snapshot"]["finished"])
     for page, feed in info.get("market", {}).items():
         print(page, feed.get("state"), feed.get("slot") or "—", feed.get("error") or "")
 
 
+def board_audit(db):
+    """Read-only after-close dry run for the independent HTTPS route."""
+    now = MarketClock.china_now()
+    day = now.strftime("%Y%m%d")
+    if now.hour < 15 or not db.calendar_status(day):
+        raise SystemExit("请在当日交易收盘后运行，盘中用 status 查看自动采集。")
+    universe = db.active_stock_map()
+    if not universe:
+        raise SystemExit("本地有效主板名单为空，停止检查。")
+    seen, errors = set(), Counter()
+    started = time.monotonic()
+    matched = good = missing = outside_missing = 0
+    print("盘后只读检查 · 东方财富 HTTPS · 当日", day, "本地主板", len(universe), flush=True)
+    try:
+        for index, batch in enumerate(pages("eastmoney_https"), 1):
+            now = MarketClock.china_now()
+            if now.strftime("%Y%m%d") != day:
+                raise CCWError("date_changed")
+            for raw in batch:
+                code = identity(raw)
+                if code in seen:
+                    raise CCWError("duplicate_code")
+                seen.add(code)
+                no_price = (number(raw.get("f2")) or 0) <= 0
+                missing += no_price
+                if code not in universe:
+                    outside_missing += no_price
+                    continue
+                matched += 1
+                row, error = inspect_quote(raw, code, universe[code]["name"], now)
+                if row:
+                    good += 1
+                else:
+                    errors[error] += 1
+            if index == 1 or index % 5 == 0:
+                print("已检查", index, "页", len(seen), "条，名单内匹配", matched, flush=True)
+    except CCWError as exc:
+        raise SystemExit(f"检查中止 {exc}，已读取 {len(seen)} 条，不计算整批覆盖率。") from None
+    expected = len(universe)
+    print("源站", len(seen), "条，耗时", round(time.monotonic()-started, 1), "秒")
+    print("缺价合计", missing, "名单外", outside_missing, "名单内", missing-outside_missing)
+    print("本地未匹配", expected-matched, "名单内未通过", dict(errors))
+    print("当日字段合格", good, "/", expected, f"{good/expected:.2%}",
+          "达到数量门槛" if good >= max(MIN_COUNT, expected*MIN_COVERAGE) else "未达到数量门槛")
+    print("盘后未校验盘中 10 分钟时效，未写入快照。")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["configure", "probe", "disable", "check", "status",
-                                            "board-check", "profiles"])
+                                            "board-check", "profiles", "board-audit"])
     parser.add_argument("--page", choices=["clszt", "dcag", "scqx", "rx", "fplztyy", "m5",
                                            "ag", "thsag", "clsag", "trade_days", "tck"],
                         default="clszt")
@@ -161,6 +220,8 @@ def main():
                        "CCW_BASE_URL": VENDOR_HTTPS})
         return
     cfg = Settings.from_env(require_secrets=False)
+    if args.action == "board-audit":
+        return board_audit(Database(cfg.db_path, cfg.archive_dir, read_only=True))
     if args.action == "status":
         return status(cfg)
     if args.action == "check":

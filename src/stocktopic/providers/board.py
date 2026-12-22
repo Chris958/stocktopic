@@ -137,17 +137,20 @@ def identity(raw):
     return code + (".SH" if market == "1" else ".SZ")
 
 
-def quote(raw, code, name, now):
+def inspect_quote(raw, code, name, now):
+    """Check row structure and exchange date. Intraday freshness is enforced by quote."""
     if not is_mainboard(code):
-        return None
+        return None, "outside"
     if any("ST" in x.upper() or "退" in x for x in (name, str(raw.get("f14") or ""))):
-        return None
+        return None, "excluded"
     fields = {k: number(raw.get(v)) for k, v in FIELDS.items()}
     price, prev, pct = fields["price"], fields["previous_close"], fields["change_percent"]
-    if not price or price <= 0 or not prev or prev <= 0 or pct is None:
-        return None
+    if not price or price <= 0:
+        return None, "no_price"
+    if not prev or prev <= 0 or pct is None:
+        return None, "missing_reference"
     if abs((price / prev - 1) * 100 - pct) > 0.06:
-        return None
+        return None, "inconsistent"
     for key in ("amount", "total_hands", "turnover_percent", "volume_ratio",
                 "total_market_value", "float_market_value"):
         if fields[key] is not None and fields[key] < 0:
@@ -155,9 +158,19 @@ def quote(raw, code, name, now):
     stamp = number(raw.get("f124"))
     if stamp and stamp > 1e12:
         stamp /= 1000
-    if not stamp or not -60 <= now.timestamp() - stamp <= 600:
-        return None
-    t = datetime.fromtimestamp(stamp, SHANGHAI)
-    if t.date() != now.date():
-        return None
-    return dict(fields, code=code, name=name, timestamp=int(stamp))
+    if not stamp or stamp <= 0:
+        return None, "no_time"
+    if stamp > now.timestamp() + 60:
+        return None, "future"
+    if datetime.fromtimestamp(stamp, SHANGHAI).date() != now.date():
+        return None, "wrong_day"
+    return dict(fields, code=code, name=name, timestamp=int(stamp)), None
+
+
+def quote(raw, code, name, now, rejected=None):
+    row, reason = inspect_quote(raw, code, name, now)
+    if row and now.timestamp() - row["timestamp"] > 600:
+        row, reason = None, "stale"
+    if reason and rejected is not None:
+        rejected[reason] = rejected.get(reason, 0) + 1
+    return row

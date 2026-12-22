@@ -36,7 +36,7 @@ def active(now):
 
 def summarize(universe, limits, batches, now, stats):
     seen, valid = set(), {}
-    stats.update(expected=len(universe), received=0, matched=0, accepted=0, pages=0)
+    stats.update(expected=len(universe), received=0, matched=0, accepted=0, pages=0, rejected={})
     for batch in batches:
         stats["pages"] += 1
         for raw in batch:
@@ -48,7 +48,7 @@ def summarize(universe, limits, batches, now, stats):
             if code not in universe:
                 continue
             stats["matched"] += 1
-            row = quote(raw, code, universe[code]["name"], now)
+            row = quote(raw, code, universe[code]["name"], now, stats["rejected"])
             if row:
                 valid[code] = row
                 stats["accepted"] += 1
@@ -116,8 +116,14 @@ def tick(db, cfg, now=None):
             stats["dcag"] = profile(Client(cfg, db))
         stats["source"] = route(stats.get("dcag", {}))
         limits = db.daily_limit_map(started.date().isoformat())
-        rows = summarize(universe, limits, pages(stats["source"]), started, stats)
+        # A later page can legitimately be more than 60s newer than the first.
+        # Evaluate the whole batch at arrival, still enforcing the 10-minute TTL.
+        batches = []
+        for batch in pages(stats["source"]):
+            batches.append(batch)
+            stats["pages"] = len(batches)
         finished = MarketClock.normalize(now or MarketClock.china_now())
+        rows = summarize(universe, limits, batches, finished, stats)
         if (not active(finished) or finished.date() != started.date()
                 or finished.timestamp() - stats["oldest"] > 600
                 or (finished - started).total_seconds() > 180):

@@ -1,6 +1,9 @@
+import io
 import json
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -172,6 +175,54 @@ class BoardTests(unittest.TestCase):
                 member = result["snapshot"]["themes"][0]["members"][0]
                 self.assertEqual("quote" in member, expected)
                 self.assertNotIn("rows", result["board"])
+
+    def test_long_scan_uses_completion_time_for_all_quotes(self):
+        later = NOW + timedelta(seconds=85)
+        batches = [self.rows[:2], [sample(2, later), sample(3, later)]]
+        with (patch.object(b, "profile", return_value={"form": "tcp"}),
+              patch.object(b, "pages", return_value=batches),
+              patch.object(b.MarketClock, "china_now", side_effect=[NOW, later])):
+            b.tick(self.db, self.cfg)
+        result = b.read(self.db, self.cfg, later)
+        self.assertEqual(result["state"], "live")
+        self.assertEqual(result["snapshot"]["accepted"], 4)
+        self.assertEqual(result["snapshot"]["newest"], int(later.timestamp()))
+        self.assertEqual(result["snapshot"]["oldest"], int(NOW.timestamp()))
+
+    def test_long_scan_still_rejects_old_quotes(self):
+        later = NOW + timedelta(seconds=80)
+        self.rows[0]["f124"] -= 550
+        with (patch.object(b, "profile", return_value={}),
+              patch.object(b, "pages", return_value=[self.rows]),
+              patch.object(b.MarketClock, "china_now", side_effect=[NOW, later])):
+            b.tick(self.db, self.cfg)
+        result = b.read(self.db, self.cfg, later)
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(result["job"]["rejected"], {"stale": 1})
+        self.assertNotIn("snapshot", result)
+
+    def test_after_close_audit_counts_missing_prices_separately_and_never_writes(self):
+        folder = Path(__file__).resolve().parents[1] / "scripts"
+        with patch.object(sys, "path", [str(folder), *sys.path]):
+            import ccw as cli
+        out = io.StringIO()
+        rows = [*self.rows, sample(5, f2="-")]
+        rows[0]["f2"] = "-"
+        rows[1]["f124"] -= 86400
+        readonly = Database(self.db.path, self.db.archive_dir, read_only=True)
+        with (patch.object(cli, "pages", return_value=[rows]),
+              patch.object(cli.MarketClock, "china_now", return_value=NOW.replace(hour=18)),
+              redirect_stdout(out)):
+            cli.board_audit(readonly)
+        self.assertIn("缺价合计 2 名单外 1 名单内 1", out.getvalue())
+        self.assertIn("当日字段合格 2 / 4 50.00%", out.getvalue())
+        self.assertIn("wrong_day", out.getvalue())
+        self.assertFalse(b.cache_path(self.db).exists())
+        with (patch.object(cli, "pages") as fetch,
+              patch.object(cli.MarketClock, "china_now", return_value=NOW),
+              self.assertRaises(SystemExit)):
+            cli.board_audit(readonly)
+        fetch.assert_not_called()
 
     def test_profile_never_prints_received_config(self):
         client = Mock()
