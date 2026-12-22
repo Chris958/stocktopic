@@ -13,6 +13,10 @@ from .providers.ccw import CCWError, Client, transport
 from .radar import discover, heat_groups, hot_snapshot
 
 STATUS = "radar_job_v1"
+RETRYABLE_CLOSE = {
+    "http_404", "http_429", "http_500", "http_502", "http_503", "http_504",
+    "connection_failed", "timeout", "empty_unverified", "stale",
+}
 logger = logging.getLogger(__name__)
 
 
@@ -102,7 +106,9 @@ def collect(db, provider, client, day, slot, now, watch=None, enrich=False):
             status["clszt"] = "unavailable"
     if client and not live and enrich:
         try:
-            reasons, _ = client.pool(day, key="fplztyy")
+            reasons, _ = client.pool(
+                day, key="fplztyy", close_today=day == now.strftime("%Y%m%d")
+            )
             sources["fplztyy"] = reasons
             status["fplztyy"] = "ok"
         except CCWError as exc:
@@ -145,27 +151,42 @@ def tick(db, provider, cfg, now):
         return
     state = json.loads(db.get_metadata(STATUS) or "{}")
     identity = [day, slot, active, cfg.ccw_overview_enabled]
-    if state.get("target") == identity:
+    today = day == now.strftime("%Y%m%d")
+    mode = None
+    if slot == "close" and active and cfg.ccw_overview_enabled:
+        mode = "realtime" if today else "history"
+    previous = state.get("sources", {})
+    # Revisit an old failed report once after upgrading or crossing midnight.
+    failed_reason = previous.get("fplztyy")
+    changed = (mode and state.get("fplztyy_mode") != mode
+               and (failed_reason == "http_400" or failed_reason in RETRYABLE_CLOSE))
+    if state.get("target") == identity and not changed:
         elapsed = (now - datetime.fromisoformat(state["at"])).total_seconds()
-        window = day == now.strftime("%Y%m%d") and now.hour < 19
-        retry = window and slot == "close" and active and state.get("sources", {}).get("clszt") in {
-            "http_404", "http_429", "http_500", "http_502", "http_503", "http_504",
-            "connection_failed", "timeout", "empty_unverified", "stale",
-        }
-        if (state.get("ok") and not retry) or elapsed < (1800 if retry else 600):
+        retry = (today and now.hour < 19 and slot == "close" and active
+                 and any(previous.get(k) in RETRYABLE_CLOSE for k in ("clszt", "fplztyy")))
+        complete = state.get("ok") or state.get("kept_close")
+        if (complete and not retry) or elapsed < (1800 if retry else 600):
             return
+    existing_data = None
     if slot == "close":
         with db.connect() as con:
             existing = con.execute(
                 "SELECT payload FROM radar_snapshots WHERE day=? AND slot='close'", (day,)
             ).fetchone()
         if existing:
-            sources = json.loads(existing[0])["sources"]
+            existing_data = json.loads(existing[0])
+            sources = existing_data["sources"]
             if not active or (sources.get("clszt") == "ok" and (
                     not cfg.ccw_overview_enabled or sources.get("fplztyy") == "ok")):
                 return
     client = Client(cfg, db) if active else None
     data, health = collect(db, provider, client, day, slot, now, watch, cfg.ccw_overview_enabled)
+    if data and existing_data and active:
+        # A late enrichment request must not erase a previously usable close.
+        old = existing_data["sources"]
+        if any(old.get(k) == "ok" and health.get(k) != "ok"
+               for k in (existing_data.get("primary"), "clszt", "fplztyy")):
+            data = None
     if data:
         with db.connect() as con:
             con.execute("INSERT OR REPLACE INTO radar_snapshots VALUES (?,?,?)",
@@ -173,7 +194,8 @@ def tick(db, provider, cfg, now):
             con.execute("DELETE FROM radar_snapshots WHERE slot!='close' AND day<?",
                         ((now - timedelta(days=30)).strftime("%Y%m%d"),))
     db.set_metadata(STATUS, json.dumps({
-        "target": identity, "ok": bool(data), "at": now.isoformat(), "sources": health,
+        "target": identity, "ok": bool(data), "at": now.isoformat(),
+        "sources": health, "fplztyy_mode": mode, "kept_close": bool(existing_data and not data),
     }))
     if client and slot != "close" and cfg.ccw_overview_enabled:
         sample(db, client, day, slot, now)

@@ -27,7 +27,7 @@ from stocktopic.providers.ccw import (
     preflight,
     transport,
 )
-from stocktopic.radar_sync import tick
+from stocktopic.radar_sync import STATUS, read, tick
 
 NOW = MarketClock.normalize(datetime(2026, 12, 22, 10, 1))
 DAY = "20261222"
@@ -123,6 +123,15 @@ class CCWTests(unittest.TestCase):
         self.assertFalse(any(TOKEN in path for path, _ in calls))
 
     def test_close_delayed_pool_retries_once_per_half_hour(self):
+        provider = self.close_fixture()
+        cfg = replace(self.cfg, ccw_overview_enabled=False)
+        now = NOW.replace(hour=17)
+        with patch.object(Client, "pool", side_effect=CCWError("http_404")) as pool:
+            for minutes in (0, 15, 30, 40, 120):
+                tick(self.db, provider, cfg, now + timedelta(minutes=minutes))
+            self.assertEqual(pool.call_count, 2)
+
+    def close_fixture(self):
         with self.db.connect() as con:
             con.execute("INSERT INTO trading_calendar VALUES(?,1,'20261221','')", (DAY,))
             con.execute("INSERT INTO stocks(code,name,updated_at) VALUES('600001.SH','示例','')")
@@ -130,12 +139,96 @@ class CCWTests(unittest.TestCase):
         provider.call.side_effect = lambda k, *_: (
             [{"ts_code": "600001.SH", "trade_date": DAY}] if k == "limit_list_d" else []
         )
-        cfg = replace(self.cfg, ccw_overview_enabled=False)
+        return provider
+
+    def test_close_repairs_legacy_400_once_and_uses_undated_realtime(self):
+        provider = self.close_fixture()
+        now = NOW.replace(hour=18)
+        rows = [{"代码": "600001", "涨停原因": "机器人"}]
+        with patch.object(Client, "get", side_effect=[{"rows": rows}, CCWError("http_400")]):
+            tick(self.db, provider, self.cfg, now)
+        job = json.loads(self.db.get_metadata(STATUS))
+        job.pop("fplztyy_mode")
+        self.db.set_metadata(STATUS, json.dumps(job))
+        with patch("urllib.request.build_opener") as factory:
+            opened = factory.return_value.open
+            body = {"status_msg": "success", "data": {
+                "date": "2026-12-22", "rows": rows, "updated_at": "2026-12-22 16:45:00",
+            }}
+            opened.return_value.__enter__.return_value.read.return_value = json.dumps(body).encode()
+            for m in (1, 2, 35):
+                tick(self.db, provider, self.cfg, now + timedelta(minutes=m))
+            self.assertEqual(opened.call_count, 2)
+            self.assertTrue(opened.call_args.args[0].full_url.endswith("/fplztyy/?mode=realtime"))
+        result = read(self.db, self.cfg, now=now)
+        self.assertEqual(result["snapshot"]["sources"]["fplztyy"], "ok")
+        self.assertEqual(result["job"]["fplztyy_mode"], "realtime")
+
+    def test_close_rejects_wrong_day_and_checks_history_date(self):
+        provider = self.close_fixture()
         now = NOW.replace(hour=17)
-        with patch.object(Client, "pool", side_effect=CCWError("http_404")) as pool:
-            for minutes in (0, 15, 30, 40, 120):
-                tick(self.db, provider, cfg, now + timedelta(minutes=minutes))
-            self.assertEqual(pool.call_count, 2)
+        with patch("urllib.request.build_opener") as factory:
+            opened = factory.return_value.open
+            body = {"status_msg": "success", "data": {
+                "date": "2026-12-21", "rows": [{"代码": "600001"}],
+            }}
+            opened.return_value.__enter__.return_value.read.return_value = json.dumps(body).encode()
+            tick(self.db, provider, self.cfg, now)
+            self.assertEqual(read(self.db, self.cfg, now=now)["job"]["sources"]["fplztyy"],
+                             "wrong_date")
+            tick(self.db, provider, self.cfg, now + timedelta(minutes=40))
+            self.assertEqual(opened.call_count, 2)
+            with self.assertRaisesRegex(CCWError, "wrong_date"):
+                self.client.pool(DAY, key="fplztyy")
+            url = opened.call_args.args[0].full_url
+            self.assertTrue(url.endswith("/fplztyy/?mode=history&date=2026-12-22"))
+
+    def test_close_failed_realtime_gets_one_history_attempt_after_midnight(self):
+        provider = self.close_fixture()
+        with self.db.connect() as con:
+            con.execute("INSERT INTO trading_calendar VALUES('20261223',1,?,'')", (DAY,))
+        rows = {"rows": [{"代码": "600001"}]}
+        with patch.object(Client, "get") as get:
+            get.side_effect = [rows, CCWError("http_400"), rows, rows]
+            for hour in (17, 18, 23):
+                tick(self.db, provider, self.cfg, NOW.replace(hour=hour))
+            self.assertEqual(get.call_count, 2)
+            for hour in (0, 2):
+                tick(self.db, provider, self.cfg, NOW.replace(day=23, hour=hour))
+            self.assertEqual(get.call_count, 4)
+            self.assertEqual(get.call_args.args,
+                             ("fplztyy", {"mode": "history", "date": "2026-12-22"}))
+
+    def test_late_report_retry_preserves_previously_usable_sources(self):
+        provider = self.close_fixture()
+        now = NOW.replace(hour=17)
+        rows = {"rows": [{"代码": "600001"}]}
+        with patch.object(Client, "get") as get:
+            get.side_effect = [rows, CCWError("http_404"), CCWError("timeout"), rows,
+                               rows, rows]
+            for m in (0, 15, 30):
+                tick(self.db, provider, self.cfg, now + timedelta(minutes=m))
+            self.assertEqual(get.call_count, 4)
+            result = read(self.db, self.cfg, now=now)
+            self.assertTrue(result["job"]["kept_close"])
+            self.assertEqual(result["snapshot"]["sources"]["clszt"], "ok")
+            tick(self.db, provider, self.cfg, now + timedelta(minutes=60))
+            self.assertEqual(read(self.db, self.cfg, now=now)["snapshot"]["sources"]["fplztyy"],
+                             "ok")
+
+    def test_status_uses_local_service_only(self):
+        cli = cli_module()
+        cfg = replace(self.cfg, app_api_token="private-local")
+        out = io.StringIO()
+        with patch.object(cli.http.client, "HTTPConnection") as connect, redirect_stdout(out):
+            response = connect.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = json.dumps(read(self.db, cfg, now=NOW)).encode()
+            cli.status(cfg)
+            connect.assert_called_once_with("127.0.0.1", cfg.port, timeout=10)
+        self.assertIn("waiting", out.getvalue())
+        self.assertNotIn("private-local", out.getvalue())
+        self.assertNotIn(TOKEN, out.getvalue())
 
     def test_preflight_sends_no_credentials_or_downgrade(self):
         with patch("urllib.request.build_opener") as factory:

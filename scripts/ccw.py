@@ -1,6 +1,7 @@
 """Local CCW setup. Credentials are never arguments, URL components or console output."""
 import argparse
 import getpass
+import http.client
 import json
 import os
 import sys
@@ -23,6 +24,7 @@ from stocktopic.providers.ccw import (
 )
 
 HINTS = {
+    "http_400": "请求参数不被接受，当天复盘啦请用实时模式且不传日期",
     "http_401": "密钥无效、过期或出口 IP 不在白名单内",
     "http_403": "请核对本接口或查询模式的套餐权限",
     "http_404": "当日尚无可用数据，可在开盘后再试",
@@ -98,9 +100,40 @@ def configure(cfg, db, args, values):
         con.execute("DELETE FROM metadata WHERE key='radar_job_v1'")
 
 
+def status(cfg):
+    """Inspect the running local service without consuming the provider budget."""
+    if not cfg.app_api_token:
+        raise SystemExit("缺少本机 APP_API_TOKEN")
+    conn = http.client.HTTPConnection("127.0.0.1", cfg.port, timeout=10)
+    try:
+        conn.request("GET", "/api/v1/radar",
+                     headers={"Authorization": "Bearer " + cfg.app_api_token})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise SystemExit(f"本机雷达 HTTP {response.status}")
+        info = json.load(response)
+    except OSError:
+        raise SystemExit("暂未连上本机雷达，若刚重启请稍后再查。") from None
+    finally:
+        conn.close()
+    job = info.get("job") or {}
+    snap = info.get("snapshot") or {}
+    print("雷达", info["state"], "传输", info["transport"],
+          "本机今日请求", info["calls"], "/", info["budget"])
+    print("最近任务", job.get("at"), "复盘啦模式", job.get("fplztyy_mode") or "—",
+          job.get("sources", {}))
+    if job.get("kept_close"):
+        print("补采未通过，保留原收盘快照。")
+    print("已存快照", snap.get("day"), snap.get("slot"), "主池来源", snap.get("primary"),
+          "主池数量", snap.get("pool_size"), "题材数", len(snap.get("themes", [])),
+          "复盘啦", snap.get("sources", {}).get("fplztyy", "—"))
+    for page, feed in info.get("market", {}).items():
+        print(page, feed.get("state"), feed.get("slot") or "—", feed.get("error") or "")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["configure", "probe", "disable", "check"])
+    parser.add_argument("action", choices=["configure", "probe", "disable", "check", "status"])
     parser.add_argument("--page", choices=["clszt", "dcag", "scqx", "rx", "fplztyy", "m5",
                                            "ag", "thsag", "clsag", "trade_days", "tck"],
                         default="clszt")
@@ -117,6 +150,8 @@ def main():
                        "CCW_BASE_URL": VENDOR_HTTPS})
         return
     cfg = Settings.from_env(require_secrets=False)
+    if args.action == "status":
+        return status(cfg)
     if args.action == "check":
         preflight(replace(cfg, ccw_base_url=VENDOR_HTTPS, ccw_api_key="", ccw_allow_http=False))
         print("供应商 HTTPS 端点可达。未使用密钥，权限待验证。")

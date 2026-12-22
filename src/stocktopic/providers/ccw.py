@@ -226,11 +226,15 @@ class Client:
                 raise CCWError("wrong_date")
         return data
 
-    def pool(self, day, now=None, key="clszt"):
-        args = {"mode": "realtime"} if now else {
+    def pool(self, day, now=None, key="clszt", *, close_today=False):
+        # Today's closing report is published in realtime mode, but its timestamp
+        # is a publication time, not an intraday quote subject to the 10-minute TTL.
+        args = {"mode": "realtime"} if now or close_today else {
             "mode": "history", "date": date.fromisoformat(day).isoformat()
         }
         data = self.get(key, args, day=day, now=now)
+        if close_today and data.get("mode", "realtime") != "realtime":
+            raise CCWError("wrong_mode")
         return table_rows(data), data.get("updated_at") or data.get("fetched_at")
 
     def daily(self, day, limits):
