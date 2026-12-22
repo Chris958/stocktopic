@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from .market_clock import MarketClock
 from .providers.ccw import CCWError, Client
-from .radar import discover, hot_snapshot
+from .radar import discover, heat_groups, hot_snapshot
 
 STATUS = "radar_job_v1"
 logger = logging.getLogger(__name__)
@@ -32,7 +32,38 @@ def target(db, now, live):
     return previous, "close"
 
 
-def collect(db, provider, client, day, slot, now):
+def rank_feed(provider, day):
+    return provider.call(
+        "ths_hot", {"trade_date": day, "market": "热股", "is_new": "N"},
+        "trade_date,ts_code,rank,rank_time,concept",
+    )
+
+
+def heat_watch(db, provider, now):
+    day = now.strftime("%Y%m%d")
+    if not db.calendar_status(day) or MarketClock.session_name(now) not in ("morning", "afternoon"):
+        return None
+    cache = json.loads(db.get_metadata("radar_heat") or "{}")
+    if cache.get("day") == day and 0 <= now.timestamp() - cache["checked"] < 1200:
+        return cache
+    result = {"day": day, "checked": now.timestamp(), "time": None, "ranks": {}, "groups": []}
+    try:
+        rows = [r for r in rank_feed(provider, day) if r.get("trade_date") == day]
+        ranks, stamp = hot_snapshot(rows, day, now.strftime("%H:%M:%S"))
+        if not ranks:
+            raise ValueError
+        groups = heat_groups(rows, db.active_stock_map(), ranks, stamp)
+        result.update(time=stamp, ranks=ranks, groups=groups)
+    except Exception:
+        if cache.get("day") == day and cache.get("time"):
+            result = {**cache, "checked": now.timestamp(), "delayed": True}
+        else:
+            result["unavailable"] = True
+    db.set_metadata("radar_heat", json.dumps(result))
+    return result
+
+
+def collect(db, provider, client, day, slot, now, watch=None):
     live = slot != "close"
     status, sources = {}, {}
     stamp = None
@@ -71,11 +102,12 @@ def collect(db, provider, client, day, slot, now):
     if not sources:
         return None, status
     try:
-        heat = provider.call(
-            "ths_hot", {"trade_date": day, "market": "热股", "is_new": "N"},
-            "trade_date,ts_code,rank,rank_time",
-        )
-        hot, hot_time = hot_snapshot(heat, day, until)
+        if watch and watch["day"] == day:
+            hot, hot_time = watch["ranks"], watch["time"]
+            if watch.get("delayed"):
+                hot, hot_time = {}, None
+        else:
+            hot, hot_time = hot_snapshot(rank_feed(provider, day), day, until)
         status["ths_hot"] = "ok" if hot else "unavailable"
     except Exception:
         hot, hot_time = {}, None
@@ -85,6 +117,10 @@ def collect(db, provider, client, day, slot, now):
     except (ValueError, KeyError, TypeError):
         status["filter"] = "unverified"
         return None, status
+    for key in data["rejected"]:
+        status[key] = "unverified"
+    if "clszt" in data["rejected"]:
+        stamp = None
     data.update(day=day, slot=slot, captured=now.isoformat(timespec="seconds"),
                 timestamp=stamp, hot_time=hot_time, sources=status)
     return data, status
@@ -92,6 +128,7 @@ def collect(db, provider, client, day, slot, now):
 
 def tick(db, provider, cfg, now):
     now = MarketClock.normalize(now)
+    watch = heat_watch(db, provider, now)
     active = cfg.ccw_radar_enabled and cfg.ccw_api_key
     day, slot = target(db, now, active)
     if not day or not slot:
@@ -109,7 +146,7 @@ def tick(db, provider, cfg, now):
         if existing and (not active or "clszt" in json.loads(existing[0])["sources"]):
             return
     client = Client(cfg, db) if active else None
-    data, health = collect(db, provider, client, day, slot, now)
+    data, health = collect(db, provider, client, day, slot, now, watch)
     if data:
         with db.connect() as con:
             con.execute("INSERT OR REPLACE INTO radar_snapshots VALUES (?,?,?)",
@@ -147,7 +184,12 @@ def read(db, cfg, day=None, now=None):
         current = (active and data["day"] == now.strftime("%Y%m%d") and 0 <= age <= 600
                    and job.get("ok") and MarketClock.session_name(now) in ("morning", "afternoon"))
         state = ("live" if data["timestamp"] else "unverified") if current else "stale"
+    heat = json.loads(db.get_metadata("radar_heat") or "{}")
+    if heat.get("day") != now.strftime("%Y%m%d") or day and day != heat.get("day"):
+        heat = {}
+    heat.pop("ranks", None)
     return {"state": state if cfg.radar_enabled else "disabled", "snapshot": data,
+            "heat": heat,
             "job": job, "ccw_active": active, "backup": bool(
                 cfg.ccw_backup_enabled and cfg.ccw_api_key
             ), "budget": cfg.ccw_daily_budget, "calls": usage[0] if usage else 0,

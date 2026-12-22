@@ -85,7 +85,7 @@ def pool_map(rows, day, universe, limits, until):
         code = code_of(row.get("ts_code") or row.get("代码") or row.get("stock_code"))
         if not is_mainboard(code) or code not in universe:
             continue
-        if "ts_code" in row and not row.get("trade_date", day):
+        if not row.get("trade_date", day):
             raise ValueError("missing_date")
         if any(str(row[k]).replace("-", "") != day
                for k in ("trade_date", "日期") if row.get(k)):
@@ -115,7 +115,15 @@ def pool_map(rows, day, universe, limits, until):
 def discover(db, day, sources, hot, until):
     universe = db.active_stock_map()
     limits = db.daily_limit_map(date.fromisoformat(day).isoformat())
-    pools = {key: pool_map(rows, day, universe, limits, until) for key, rows in sources.items()}
+    pools, rejected = {}, []
+    for key, rows in sources.items():
+        try:
+            result = pool_map(rows, day, universe, limits, until)
+            if not result:
+                raise ValueError("empty")
+            pools[key] = result
+        except (TypeError, ValueError, KeyError, OverflowError):
+            rejected.append(key)
     # The first usable pool is authoritative. A secondary feed can only enrich members.
     primary = next((key for key in pools if pools[key]), None)
     if not primary:
@@ -165,5 +173,30 @@ def discover(db, day, sources, hot, until):
         themes.append({"name": name, "count": len(members), "direct": direct,
                        "phase": phase, "height": members[0]["height"], "members": members})
     themes.sort(key=lambda t: (-t["count"], -(t["height"] or 0), -t["direct"], t["name"]))
-    return {"themes": themes, "pool_size": len(pool), "primary": primary,
+    return {"themes": themes, "pool_size": len(pool), "primary": primary, "rejected": rejected,
             "matched": sum(len(item["sources"]) > 1 for item in pool.values())}
+
+
+def heat_groups(rows, universe, ranks, stamp):
+    """Group only the latest ranking. Never infer a limit hit from popularity."""
+    groups = defaultdict(dict)
+    for row in rows:
+        code = row.get("ts_code")
+        if code not in ranks or code not in universe or clock(row.get("rank_time")) != stamp:
+            continue
+        concept = row.get("concept") or []
+        if isinstance(concept, str):
+            concept = [concept.strip("[]").replace('"', "").replace("'", "")]
+        if not isinstance(concept, list):
+            continue
+        for raw in concept:
+            for name in labels(raw):
+                groups[name][code] = {"code": code, "name": universe[code]["name"],
+                                      "rank": ranks[code]}
+    result = []
+    for name, matched in groups.items():
+        if len(matched) < 2:
+            continue
+        ordered = sorted(matched.values(), key=lambda x: (x["rank"], x["code"]))
+        result.append({"name": name, "count": len(ordered), "stocks": ordered[:3]})
+    return sorted(result, key=lambda x: (-x["count"], x["stocks"][0]["rank"], x["name"]))[:5]

@@ -153,6 +153,39 @@ class RadarTests(unittest.TestCase):
             with self.assertRaises(Incomplete):
                 load_inputs(self.db, self.provider, DAY, [], backup=self.client)
 
+    def test_without_key_heat_is_not_a_limit_pool(self):
+        cfg = replace(self.cfg, ccw_api_key="")
+        rows = [{"ts_code": c, "trade_date": DAY, "rank_time": "10:00", "rank": i+1,
+                 "concept": '["机器人","人形机器人"]'} for i, c in enumerate(CODES)]
+        self.provider.call.side_effect = [rows, [], []]
+        tick(self.db, self.provider, cfg, NOW)
+        tick(self.db, self.provider, cfg, NOW + timedelta(minutes=2))
+        r = read(self.db, cfg, now=NOW)
+        self.assertEqual(r["heat"]["groups"][0]["count"], 4)
+        self.assertEqual(r["heat"]["time"], "10:00:00")
+        self.assertNotIn("ranks", r["heat"])
+        self.assertTrue(r["snapshot"] is None or r["snapshot"]["day"] != DAY)
+        self.assertFalse(read(self.db, cfg, now=NOW + timedelta(days=1))["heat"])
+        self.assertEqual(sum(c.args[1].get("trade_date") == DAY
+                             for c in self.provider.call.call_args_list), 1)
+
+    def test_invalid_secondary_does_not_discard_primary(self):
+        data = discover(self.db, DAY, {
+            "limit_list_d": [{"ts_code": c, "trade_date": DAY} for c in CODES],
+            "clszt": [dict(ROWS[0], trade_date="20261221")],
+        }, {}, "17:00:00")
+        self.assertEqual(data["rejected"], ["clszt"])
+        self.assertEqual(data["pool_size"], 4)
+        self.assertEqual(data["matched"], 0)
+
+    def test_trade_days_and_gaps(self):
+        dates = ["2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23"]
+        with patch.object(self.client, "get", return_value={"dates": dates}):
+            self.assertEqual(self.client.calendar(NOW.date(), 3), ["20261218", "20261221", DAY])
+            dates[0] = "2026-11-18"
+            with self.assertRaisesRegex(CCWError, "incomplete_calendar"):
+                self.client.calendar(NOW.date(), 3)
+
     def test_private(self):
         client = TestClient(create_app(self.cfg))
         self.assertEqual(client.get("/api/v1/radar").status_code, 401)

@@ -22,6 +22,8 @@ window.fetch = async url => {
       name:'<img src=x>', code, sources:['clszt'], height:2, verified:true, evidence:'涨停原因'
     }));
     return {ok:true, json:async () => ({state:'stale', ccw_active:true, calls:5, budget:55,
+      heat:{day:'20261221', time:'10:00:00', groups:[
+        {name:'人形机器人',count:2,stocks:[{rank:3,name:'示例'}]}]},
       job:{ok:false, sources:{clszt:'stale'}}, snapshot:{
         day:'20261221', slot:'10:05', pool_size:2,
         themes:[{name:'机器人', phase:'早期观察', direct:2, count:2, members}]
@@ -46,6 +48,8 @@ window.addEventListener('load', async () => {
         radar.querySelector('img')) throw Error('radar state or escaping');
     radar.querySelector('summary').click();
     if (!radar.querySelector('li').offsetWidth) throw Error('radar expansion');
+    radar.querySelector('.radar-heat summary').click();
+    if (!radar.textContent.includes('#3 示例')) throw Error('heat feed');
     const panel = document.getElementById('sentimentOverview');
     if (!panel.offsetWidth || !panel.textContent.includes('2026-12-18 收盘')
         || !panel.textContent.includes('2026-12-21 数据待补')

@@ -26,3 +26,4 @@
   #marketRadar summary::after {grid-column:3;grid-row:1/3}
   #marketRadar summary strong {grid-column:2;grid-row:1}
 }
+#marketRadar .radar-heat>summary b {color:var(--secondary)}
