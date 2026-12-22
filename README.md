@@ -4,9 +4,13 @@
 
 > 本项目是研究与监控工具，不构成投资建议，也不会自动交易。
 
+## V0.18 · 沪深主板行情观察
+
+已有 V0.17 的 Mac mini 在更新代码后执行 `bash scripts/upgrade_v018.sh`，再用 `.venv/bin/python scripts/ccw.py board-check` 检测实际行情源。新功能独立保存最近三个采集日的盘中行情，在发现与市场情绪中展示覆盖率和时间。详见[部署、数据来源与停用方法](docs/board-v018.md)。
+
 ## V0.17 · Mac mini 与 CCW 盘中接入
 
-已安装 V0.15 或 V0.16 的用户更新源代码后运行 `bash scripts/upgrade_v017.sh`，拿到 Token 后再运行 `bash scripts/activate_ccw.sh`。无需开通 rt_k。默认校验 HTTPS，HTTP 明文兼容需在终端单独确认。详见[升级、激活和回退](docs/mac-mini-ccw-v017.md)。
+以下为历史版本说明。在 V0.17 对应版本上，已安装 V0.15 或 V0.16 的用户运行 `bash scripts/upgrade_v017.sh`，拿到 Token 后再运行 `bash scripts/activate_ccw.sh`。无需开通 rt_k。默认校验 HTTPS，HTTP 明文兼容需在终端单独确认。详见[升级、激活和回退](docs/mac-mini-ccw-v017.md)。
 
 「发现」增加 CCW 题材热度对照，「市场情绪」增加供应商盘中统计，沪深主板收盘周期独立保留。
 

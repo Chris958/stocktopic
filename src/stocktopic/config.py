@@ -85,6 +85,7 @@ class Settings:
     ccw_allow_http: bool = False
     ccw_overview_enabled: bool = False
     radar_enabled: bool = True
+    board_quotes_enabled: bool = False
 
     @classmethod
     def from_env(cls, require_secrets: bool = True) -> Settings:
@@ -127,6 +128,7 @@ class Settings:
             ccw_backup_enabled=_env_bool("CCW_BACKUP_ENABLED", False),
             ccw_allow_http=_env_bool("CCW_ALLOW_HTTP", False),
             ccw_overview_enabled=_env_bool("CCW_OVERVIEW_ENABLED", False),
+            board_quotes_enabled=_env_bool("STOCKTOPIC_BOARD_QUOTES", False),
             radar_enabled=_env_bool("STOCKTOPIC_RADAR_ENABLED", True),
             db_path=db_path,
             archive_dir=archive_dir,

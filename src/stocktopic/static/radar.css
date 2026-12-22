@@ -27,3 +27,13 @@
   #marketRadar summary strong {grid-column:2;grid-row:1}
 }
 #marketRadar .radar-heat>summary b {color:var(--secondary)}
+
+#marketRadar .board-panel {margin:12px 0; padding:14px; background:var(--surface-soft);border-radius:12px}
+.board-panel {overflow-wrap:anywhere}
+.board-panel .sm-head span {font-size:12px;color:var(--blue)}
+.board-bar {height:7px; display:flex; justify-content:space-between; overflow:hidden;
+  border-radius:6px; background:var(--separator); margin-top:10px}
+.board-bar i:first-child {background:var(--rise)}
+.board-bar i:last-child {background:var(--fall,#169875)}
+#sentiment .board-panel .radar-warn {color:var(--rise)}
+#sentiment .board-panel dd {font-size:clamp(15px,1.6vw,20px)}

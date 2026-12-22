@@ -1,0 +1,164 @@
+import json
+import tempfile
+import unittest
+from dataclasses import replace
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
+
+from fastapi.testclient import TestClient
+
+from stocktopic import board_quotes as b
+from stocktopic.api import create_app
+from stocktopic.config import Settings
+from stocktopic.db import Database
+from stocktopic.market_clock import SHANGHAI
+from stocktopic.providers import board as em
+from stocktopic.providers.ccw import CCWError
+
+NOW = datetime(2026, 12, 22, 10, 0, 20, tzinfo=SHANGHAI)
+DAY = "20261222"
+
+
+def sample(index, now=NOW, **overrides):
+    row = {"f12": f"{600000 + index:06}", "f13": 1, "f14": "示例",
+           "f2": 11, "f3": 10, "f6": 123, "f8": 0, "f15": 11, "f18": 10,
+           "f21": 1e9, "f124": int(now.timestamp())}
+    return {**row, **overrides}
+
+
+class BoardTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Database(Path(tmp.name) / "test.sqlite3", Path(tmp.name) / "archive")
+        self.db.initialize()
+        self.cfg = Settings("test", self.db.path, self.db.archive_dir, app_api_token="xyz",
+                            board_quotes_enabled=True, ccw_api_key="dont-forward",
+                            ccw_radar_enabled=True)
+        with self.db.connect() as con:
+            con.execute("INSERT INTO trading_calendar VALUES(?,1,'20261221','')", (DAY,))
+            con.executemany("INSERT INTO stocks(code,name,updated_at) VALUES(?, '示例', '')",
+                            [(f"{600000+i}.SH",) for i in range(4)])
+        self.rows = [sample(i) for i in range(4)]
+        self.rows[0].update(f2=9, f3=-10)
+        self.rows[1].update(f2=10, f3=0)
+        self.limits = {f"{600000+i}.SH": (11, 9) for i in range(4)}
+        self.minimum = patch.object(b, "MIN_COUNT", 3)
+        self.minimum.start()
+        self.addCleanup(self.minimum.stop)
+
+    def test_off_session_missing_calendar_and_disabled_do_nothing(self):
+        with patch.object(b, "profile") as descriptor, patch.object(b, "pages") as fetch:
+            for hour, minute in [(9, 16), (11, 31), (12, 30), (15, 1), (17, 0)]:
+                b.tick(self.db, self.cfg, NOW.replace(hour=hour, minute=minute))
+            b.tick(self.db, self.cfg, NOW + timedelta(days=1))
+            b.tick(self.db, replace(self.cfg, board_quotes_enabled=False), NOW)
+            fetch.assert_not_called()
+            descriptor.assert_not_called()
+            self.assertFalse(b.cache_path(self.db).exists())
+
+    def test_mapping_checks(self):
+        code = "600000.SH"
+        q = em.quote(sample(0, f62="-", f22=0, f124=NOW.timestamp()*1000), code, "股票", NOW)
+        self.assertEqual(q["speed_percent"], 0)
+        self.assertIsNone(q["net_inflow"])
+        self.assertEqual(q["float_market_value"], 1e9)
+        self.assertEqual(em.identity(sample(0, f12="000001", f13=0)), "000001.SZ")
+        for field in ({"f2": "-"}, {"f14": "*ST某"}, {"f3": 3}, {"f18": "NaN"},
+                      {"f124": NOW.timestamp()-601}, {"f124": NOW.timestamp()+61},
+                      {"f124": None}):
+            self.assertIsNone(em.quote(sample(0, **field), code, "股票", NOW))
+        self.assertIsNone(em.quote(sample(0), "300001.SZ", "股票", NOW))
+
+    def test_only_pinned_https_and_no_vendor_code_or_secrets(self):
+        config = {"source_url": "http://127.0.0.1/secret", "python_example": "raise Exception()"}
+        self.assertEqual(em.route(em.describe(config)), "eastmoney_https")
+        self.assertNotIn("secret", str(em.describe(config)))
+        self.assertEqual(em.describe({"tcp": "hidden"})["form"], "tcp")
+        plan = em.describe({"source_url": em.ENDPOINT + "?X-API-Key=dont-forward"})
+        self.assertEqual(em.route(plan), "dcag_clist_https")
+        with patch.object(em, "opener") as factory:
+            call = factory.return_value.open
+            body = {"rc": 0, "data": {"diff": self.rows, "total": 4}}
+            call.return_value.__enter__.return_value.read.return_value = json.dumps(body).encode()
+            self.assertEqual(em.read_page(1, em.route(plan)), (4, self.rows))
+            req = call.call_args.args[0]
+            self.assertEqual(req.full_url.split("?")[0], em.ENDPOINT)
+            self.assertNotIn("dont-forward", req.full_url)
+            self.assertNotIn("X-api-key", req.headers)
+            params = parse_qs(urlsplit(req.full_url).query)
+            self.assertEqual(params["fid"], ["f12"])
+            self.assertEqual(params["pz"], ["100"])
+
+    def test_pagination_rejects_truncation_and_changing_total(self):
+        with patch.object(em, "SIZE", 3), patch.object(em.time, "sleep"), \
+                patch.object(em, "read_page") as page:
+            page.side_effect = [(4, self.rows[:3]), (4, self.rows[3:])]
+            self.assertEqual(len(list(em.pages("eastmoney_https"))), 2)
+            page.side_effect = [(4, self.rows[:3]), (5, self.rows[3:])]
+            with self.assertRaisesRegex(CCWError, "total_changed"):
+                list(em.pages("eastmoney_https"))
+            page.side_effect = [(4, self.rows[:2])]
+            with self.assertRaisesRegex(CCWError, "partial_page"):
+                list(em.pages("eastmoney_https"))
+
+    def test_breadth_limits_and_bad_batches(self):
+        stats = {}
+        universe = self.db.active_stock_map()
+        rows = b.summarize(universe, self.limits, [self.rows], NOW, stats)
+        self.assertEqual((stats["up"], stats["down"], stats["flat"]), (2, 1, 1))
+        self.assertEqual((stats["limit_up"], stats["limit_down"], stats["opened"]), (2, 1, 2))
+        self.assertEqual(rows["600000.SH"]["limit"], -1)
+        b.summarize(universe, {}, [self.rows], NOW, stats)
+        self.assertIsNone(stats["limit_up"])
+        with self.assertRaisesRegex(CCWError, "duplicate_code"):
+            b.summarize(universe, {}, [self.rows, self.rows], NOW, {})
+        with self.assertRaisesRegex(CCWError, "low_coverage"):
+            b.summarize(universe, {}, [self.rows[:3]], NOW, {})
+
+    def test_slot_idempotent_preserves_last_good_halts_on_rate_limit(self):
+        with patch.object(b, "profile", return_value={"form": "tcp"}) as descriptor, \
+                patch.object(b, "pages", side_effect=[[self.rows], CCWError("http_429")]) as fetch:
+            b.tick(self.db, self.cfg, NOW)
+            b.tick(self.db, self.cfg, NOW)
+            self.assertEqual(b.read(self.db, self.cfg, NOW)["state"], "live")
+            later = NOW + timedelta(minutes=5)
+            b.tick(self.db, self.cfg, later)
+            b.tick(self.db, self.cfg, later + timedelta(minutes=5))
+            result = b.read(self.db, self.cfg, later, include_rows=True)
+            self.assertEqual(result["state"], "stale")
+            self.assertEqual(result["job"]["error"], "http_429")
+            self.assertEqual(result["snapshot"]["slot"], "10:00")
+            self.assertEqual(len(result["rows"]), 4)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(descriptor.call_count, 1)
+        self.assertEqual(b.read(self.db, self.cfg, NOW+timedelta(days=1))["state"], "waiting")
+        with self.db.connect() as con:
+            for table in ("quote_snapshots", "radar_snapshots", "sentiment_inputs"):
+                self.assertFalse(con.execute(f"SELECT 1 FROM {table}").fetchone())
+
+    def test_auth_and_paging(self):
+        with patch.object(b, "profile", return_value={}), patch.object(b, "pages",
+                                                                    return_value=[self.rows]):
+            b.tick(self.db, self.cfg, NOW)
+        client = TestClient(create_app(self.cfg))
+        url = "/api/v1/board-quotes"
+        self.assertEqual(client.get(url).status_code, 401)
+        client.headers.update({"Authorization": "Bearer xyz"})
+        with patch.object(b.MarketClock, "china_now", return_value=NOW):
+            data = client.get(url + "?page=2&size=2").json()
+            self.assertEqual(data["total"], 4)
+            self.assertEqual(data["rows"][0]["code"], "600002.SH")
+            self.assertEqual(client.get(url + "?code=600001.SH").json()["rows"][0]["price"], 10)
+            self.assertEqual(client.get(url + "?size=102").status_code, 422)
+            self.assertNotIn("rows", client.get("/api/v1/radar").json()["board"])
+            self.assertNotIn("dont-forward", str(data))
+
+    def test_profile_never_prints_received_config(self):
+        client = Mock()
+        client.get.return_value = {"python_example": "secret", "tcp": "secret"}
+        self.assertNotIn("secret", str(em.profile(client)))
+        client.get.side_effect = CCWError("http_403")
+        self.assertEqual(em.profile(client)["error"], "http_403")

@@ -20,6 +20,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .board_quotes import read as read_board
+from .board_quotes import run_board
 from .ccw_market import read_market
 from .config import Settings
 from .dashboard_diagnostics import (
@@ -83,12 +85,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:
             logger.exception("Background reference data initialization failed")
         radar = asyncio.create_task(run_radar(service), name="market-radar")
+        board = asyncio.create_task(run_board(service), name="board-quotes")
         worker = asyncio.create_task(run_worker(service), name="sentiment-close")
         try:
             await service.run_scheduler()
         finally:
             service.stop()
-            await asyncio.gather(worker, radar)
+            await asyncio.gather(worker, radar, board)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -181,7 +184,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/radar")
     async def radar_snapshot(day: str | None = Query(None, pattern=r"^[0-9]{8}$")):
-        return await asyncio.to_thread(read_radar, service.database, service.settings, day)
+        result = await asyncio.to_thread(read_radar, service.database, service.settings, day)
+        if not day and service.settings.board_quotes_enabled:
+            board = await asyncio.to_thread(read_board, service.database, service.settings,
+                                            include_rows=True)
+            rows = board.pop("rows", {})
+            result["board"] = board
+            snap = result.get("snapshot")
+            if (snap and result["state"] == board["state"] == "live"
+                    and snap["day"] == board["snapshot"]["day"]
+                    and snap["slot"] == board["snapshot"]["slot"]):
+                for theme in snap["themes"]:
+                    for member in theme["members"]:
+                        if member["code"] in rows:
+                            member["quote"] = rows[member["code"]]
+        return result
+
+    @app.get("/api/v1/board-quotes")
+    async def board_quotes(code: str | None = Query(None, pattern=r"^[0-9]{6}[.](SH|SZ)$"),
+                           page: int = Query(1, ge=1, le=100),
+                           size: int = Query(100, ge=1, le=100)):
+        data = await asyncio.to_thread(read_board, service.database, service.settings,
+                                       include_rows=True)
+        rows = data.pop("rows", {})
+        keys = [code] if code else sorted(rows)[(page-1)*size:page*size]
+        data.update(total=len(rows), rows=[rows[k] for k in keys if k in rows])
+        return data
 
     @app.get("/api/v1/sentiment/overview")
     async def sentiment_overview():
@@ -191,6 +219,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def sentiment(day: str | None = Query(None, pattern=r"^[0-9]{8}$")):
         report = await asyncio.to_thread(read_report, service.database, day)
         if not day:
+            report["board"] = await asyncio.to_thread(read_board, service.database,
+                                                      service.settings)
             report["intraday"] = await asyncio.to_thread(
                 read_market, service.database, service.settings, service.clock.china_now()
             )

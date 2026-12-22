@@ -103,7 +103,8 @@
         <p>接力按昨连板今日涨幅中位数、连板晋级率、高位严重负反馈反向值和昨日已断板今日涨幅中位数加权 30%、25%、25%、20%。高位指昨日三板及以上，严重负反馈指今日跌停或跌幅至少 7%。</p>
         <p>综合分由 30% 广度与 70% 接力构成。周期由接力分及其变化判断，连续两次反向变动均至少 5 分时标注拐点。所有阈值均为研究假设。</p></details></article>`;
     }
-    root.innerHTML = intraday(payload.intraday?.scqx) + html;
+    root.innerHTML = (day ? '' : window.boardPanel(payload.board)) +
+      intraday(payload.intraday?.scqx) + html;
     opened.forEach(id => { const el = document.getElementById(id); if (el) el.open = true; });
   }
 

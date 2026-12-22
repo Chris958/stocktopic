@@ -65,6 +65,8 @@ window.addEventListener('load', async () => {
     panel.querySelector('a').click();
     if (panel.offsetWidth) throw Error('duplicate summary');
     await tick();
+    if (!document.querySelector('#sentiment .board-panel')?.textContent.includes('98.4%'))
+      throw Error('board snapshot missing');
     if (!document.querySelector('#sm-live')?.textContent.includes('非 ST 涨停'))
       throw Error('intraday');
     const select = document.querySelector('#sm-day');
@@ -108,6 +110,11 @@ class SentimentBrowserTests(unittest.TestCase):
                    for s in reversed(history)]
         samples[0]["intraday"] = {"scqx": {"day": "20261221", "slot": "10:00", "up": 10,
                                               "down": 8, "state": "live", "limit_up": 0}}
+        samples[0]["board"] = {"state": "live", "snapshot": {
+            "day": "20261221", "slot": "10:00", "up": 1350, "down": 1030, "flat": 80,
+            "accepted": 2460, "expected": 2500, "coverage": 98.4, "bounded": 2400,
+            "finished": "2026-12-21T10:01:11+08:00",
+        }}
         page = (STATIC / "index.html").read_text(encoding="utf-8")
         page = page.replace("/static/", STATIC.as_uri() + "/")
         script = SCRIPT.replace("__SAMPLES__", json.dumps(samples))

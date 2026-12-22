@@ -17,6 +17,13 @@
       m.height && (m.verified ? '逐日核验' : '来源标注'), m.conflict && '高度有分歧',
       m.time && m.time + ' 涨停', m.opens != null && ('开板 ' + m.opens + ' 次'),
       m.rank && ('热榜 #' + m.rank), m.evidence, m.sources.map(k => names[k] || k).join(' / ')];
+    const q = m.quote;
+    if (q) {
+      facts.push('最新 ' + q.price + ' 元', '涨跌 ' + q.change_percent + '%');
+      if (q.turnover_percent != null) facts.push('换手 ' + q.turnover_percent + '%');
+      if (q.amount != null) facts.push('成交 ' + (q.amount/1e8).toFixed(2) + ' 亿');
+      if (q.speed_percent != null) facts.push('涨速 ' + q.speed_percent + '%');
+    }
     return '<li><b>' + (i+1) + '　' + esc(m.name) + '</b> <small>' + esc(m.code) +
       '</small><span>' + esc(facts.filter(Boolean).join(' · ')) + '</span></li>';
   }
@@ -72,7 +79,7 @@
         s.themes.slice(5).map((t,i)=>theme(t,i+5)).join('') + '</details>' : '') :
       '<p>' + (s ? '当前快照中没有至少两只涨停股的共同方向。' : '尚无可核验的涨停池。') + '</p>';
     root.innerHTML = '<header><h3>热门题材 · 板块龙头候选</h3><b>' + esc(states[r.state]) +
-      '</b></header><p>' + esc(timing) + '</p>' + transport + warning + list +
+      '</b></header><p>' + esc(timing) + '</p>' + transport + warning + window.boardPanel(r.board, true) + list +
       providerThemes(r.market?.tck) + heatPanel(r.heat) + '<footer>' +
       esc(sources) + '<p>' + (r.ccw_active ? 'CCW 盘中已启用' + (r.transport === 'https' ? ' · HTTPS' : '') : 'CCW 盘中未启用') +
       (r.backup ? ' · 日线备源已启用' : '') + ' · 本机今日请求 ' + esc(r.calls) + ' 次' +

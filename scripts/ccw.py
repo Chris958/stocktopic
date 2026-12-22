@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import sys
+import time
 from dataclasses import replace
 from datetime import date
 
@@ -13,6 +14,7 @@ from configure_integrations import APP_DIR, read_values, write_updates
 from stocktopic.config import Settings
 from stocktopic.db import Database
 from stocktopic.market_clock import MarketClock
+from stocktopic.providers.board import number, profile, read_page, route
 from stocktopic.providers.ccw import (
     VENDOR_HTTP,
     VENDOR_HTTPS,
@@ -126,13 +128,23 @@ def status(cfg):
     print("已存快照", snap.get("day"), snap.get("slot"), "主池来源", snap.get("primary"),
           "主池数量", snap.get("pool_size"), "题材数", len(snap.get("themes", [])),
           "复盘啦", snap.get("sources", {}).get("fplztyy", "—"))
+    board = info.get("board") or {}
+    job = board.get("job") or {}
+    if board:
+        print("沪深主板", board["state"], "最近尝试", job.get("slot", "—"),
+              "数据源", job.get("source", "—"), "dcag", job.get("dcag", {}),
+              "有效", job.get("accepted", 0), "/", job.get("expected", "—"),
+              "错误", job.get("error", "无"))
+        if board.get("snapshot"):
+            print("最近合格快照", board["snapshot"]["finished"])
     for page, feed in info.get("market", {}).items():
         print(page, feed.get("state"), feed.get("slot") or "—", feed.get("error") or "")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["configure", "probe", "disable", "check", "status"])
+    parser.add_argument("action", choices=["configure", "probe", "disable", "check", "status",
+                                            "board-check", "profiles"])
     parser.add_argument("--page", choices=["clszt", "dcag", "scqx", "rx", "fplztyy", "m5",
                                            "ag", "thsag", "clsag", "trade_days", "tck"],
                         default="clszt")
@@ -160,6 +172,28 @@ def main():
     with db.connect() as con:
         if not con.execute("SELECT 1 FROM sqlite_master WHERE name='ccw_pauses'").fetchone():
             raise SystemExit("数据库尚未升级，请先启动 V0.17")
+    if args.action in ("board-check", "profiles"):
+        client = Client(cfg, db)
+        if args.action == "profiles":
+            for index, key in enumerate(("dcag", "thsag", "clsag", "ag")):
+                if index:
+                    time.sleep(3)
+                result = profile(client, key)
+                print(key, result, flush=True)
+                if result.get("error") in ("http_401", "http_429"):
+                    break
+            return
+        desc = profile(client) if cfg.ccw_radar_enabled and cfg.ccw_api_key else {}
+        source = route(desc)
+        print("dcag 结构", desc, "取数路径", source, flush=True)
+        total, rows = read_page(1, source)
+        stamps = sum(bool(number(r.get("f124"))) for r in rows)
+        prices = sum(bool(number(r.get("f2"))) for r in rows)
+        print("HTTPS 首页记录", len(rows), "源站总数", total, "有价格", prices,
+              "有时间戳", stamps, "仅检查结构，盘中另验覆盖和时效")
+        if not stamps or not prices:
+            raise SystemExit("首屏缺少必要行情字段")
+        return
     if args.action == "configure":
         return configure(cfg, db, args, values)
     params = {}
