@@ -17,14 +17,13 @@ if [[ ! "$installed_dir" -ef "$PWD" ]]; then
 fi
 "$python_bin" - <<'PY'
 import shutil
-import sqlite3
 import tempfile
-from contextlib import closing
 from pathlib import Path
 
 import stocktopic
 from stocktopic.api import create_app
 from stocktopic.config import Settings
+from stocktopic.upgrade_backup import backup_database
 
 if (stocktopic.__version__ != "0.17.0"
         or not Path(stocktopic.__file__).resolve().is_relative_to(Path("src").resolve())):
@@ -40,12 +39,7 @@ root.mkdir(parents=True, exist_ok=True)
 backup = Path(tempfile.mkdtemp(prefix="before-v017-", dir=root))
 print("备份目录", backup.resolve(), flush=True)
 shutil.copyfile(".env", backup / ".env")
-uri = settings.db_path.resolve().as_uri() + "?mode=ro"
-with closing(sqlite3.connect(uri, uri=True)) as source:
-    with closing(sqlite3.connect(backup / "stocktopic.sqlite3")) as target:
-        source.backup(target, pages=2048)
-        if target.execute("PRAGMA quick_check").fetchone() != ("ok",):
-            raise SystemExit("备份验证失败，未重启服务。")
+backup_database(settings.db_path, backup / "stocktopic.sqlite3")
 print("配置及数据库已备份，校验通过。")
 PY
 
