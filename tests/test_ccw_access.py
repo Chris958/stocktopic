@@ -375,7 +375,7 @@ class CCWTests(unittest.TestCase):
             later = NOW + timedelta(minutes=5)
             sample(self.db, self.client, DAY, "10:05", later)
             first = read_market(self.db, self.cfg, later)["scqx"]
-            self.assertEqual((first["state"], first["slot"], first["up"]), ("stale", "10:00", 3030))
+            self.assertEqual((first["state"], first["slot"], first["up"]), ("stale", "10:01", 3030))
             self.assertFalse(read_market(self.db, replace(self.cfg, ccw_api_key=""), NOW))
         with self.db.connect() as con:
             for table in ("sentiment_inputs", "sentiment_reports", "quote_snapshots"):

@@ -59,6 +59,48 @@
       esc(tag[feed.state]) + '</strong></summary><p>供应商口径，按热度展示前十个方向。下列家数不计入主板龙头排名。</p>' +
       (items ? '<ol>' + items + '</ol>' : '') + '</details>';
   }
+  const money = n => n == null ? '—' : (n / 1e8).toFixed(2) + ' 亿';
+  const signed = n => n == null ? '—' : (n > 0 ? '+' : '') + esc(n);
+  function minutePanel(m) {
+    if (!m) return '';
+    const reasons = {limits: '主板限价覆盖不足', divergence: '两个涨停池差异过大',
+      unchanged: '行情无变化', regressed: '成交额回退', frozen: '行情疑似冻结'};
+    let html = '<section class="minute-panel"><header><h4>分钟观察 · ' + esc(m.slot) +
+      '</h4><small>' + (m.date_verified ? '源时间已核对' : '源时间未核实') + ' · 仅供研究</small></header>' +
+      '<p>财联社 ' + esc(m.cls) + ' 只 · 主板封板 ' + esc(m.board) + ' 只 · 同时出现 ' +
+      esc(m.shared) + ' 只</p>';
+    if (m.paused) return html + '<p class="radar-warn">' + esc(reasons[m.paused]) +
+      '，本分钟暂停评分。</p></section>';
+    if (m.themes.length) {
+      html += '<div class="minute-scroll"><table><thead><tr><th>热门题材</th><th>涨停 / 变化</th>' +
+        '<th>平均涨幅</th><th>上涨 / 样本</th><th>上涨增减</th><th>净流入</th></tr></thead><tbody>' +
+        m.themes.map(t => '<tr><th>' + esc(t.name) + '</th><td>' + esc(t.count) + ' / ' +
+          signed(t.delta) + '</td><td>' + (t.mean == null ? '—' : signed(t.mean) + '%') +
+          '</td><td>' + esc(t.advance) + ' / ' + esc(t.size) + '</td><td>' + signed(t.spread) +
+          '</td><td>' + money(t.net) + '</td></tr>').join('') + '</tbody></table></div>' +
+        '<p>增减均对比上分钟。样本含涨停成员' + (m.concept_day ? '及 ' + esc(m.concept_day) +
+        ' 本地匹配的概念股' : '') + '，净流入为样本当日累计值。</p>';
+    }
+    html += '<h4>龙头观察分</h4>';
+    if (m.leaders.length) {
+      html += m.leaders.map(x => {
+        const f = x.parts;
+        return '<details data-theme="minute-' + esc(x.code) + '"><summary><b>' + esc(x.name) +
+          ' <small>' + esc(x.code) + '</small></b><span>' + esc(x.themes.join(' / ')) +
+          '</span><span>' + esc(x.height) + ' 板' + (x.gene ? ' · 连板基因' : '') +
+          '</span><strong>' + esc(x.score) + ' 分</strong></summary><p>身位 ' + esc(f.height) +
+          ' · 连板基因 ' + esc(f.gene) + ' · 净流入强度 ' + esc(f.inflow) + ' · 涨速 ' +
+          esc(f.speed) + ' · 换手 ' + esc(f.turnover) + ' · 流通市值 ' + esc(f.size) +
+          ' · 原因匹配 ' + esc(f.direct) + '</p><p>净流入 ' + money(x.net) + ' · 涨速 ' +
+          signed(x.speed) + '% · 换手 ' + esc(x.turnover) + '% · 流通市值 ' + money(x.float_cap) +
+          (x.gene ? ' · 样本内最高 ' + esc(x.gene) + ' 连板' : '') + '</p></details>';
+      }).join('');
+    } else {
+      html += '<p>暂未找到双源封板、题材共振且因子齐全的候选。</p>';
+    }
+    return html + '<p>连板基因取此前 ' + esc(m.history_days) +
+      ' 个本地收盘样本日内至少 4 连板的记录。分数仅用于观察，未经胜率回测。</p></section>';
+  }
   function render(r) {
     const s = r.snapshot;
     root.hidden = !states[r.state] || r.state === 'disabled';
@@ -79,7 +121,7 @@
         s.themes.slice(5).map((t,i)=>theme(t,i+5)).join('') + '</details>' : '') :
       '<p>' + (s ? '当前快照中没有至少两只涨停股的共同方向。' : '尚无可核验的涨停池。') + '</p>';
     root.innerHTML = '<header><h3>热门题材 · 板块龙头候选</h3><b>' + esc(states[r.state]) +
-      '</b></header><p>' + esc(timing) + '</p>' + transport + warning + window.boardPanel(r.board, true) + list +
+      '</b></header><p>' + esc(timing) + '</p>' + transport + warning + window.boardPanel(r.board, true) + minutePanel(r.minute) + list +
       providerThemes(r.market?.tck) + heatPanel(r.heat) + '<footer>' +
       esc(sources) + '<p>' + (r.ccw_active ? 'CCW 盘中已启用' + (r.transport === 'https' ? ' · HTTPS' : '') : 'CCW 盘中未启用') +
       (r.backup ? ' · 日线备源已启用' : '') + ' · 本机今日请求 ' + esc(r.calls) + ' 次' +

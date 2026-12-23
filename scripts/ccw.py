@@ -162,6 +162,15 @@ def status(cfg):
             snap = board["snapshot"]
             print("本机采集完成", snap["finished"],
                   "源时间未核实，仅供观察" if snap.get("date_verified") is False else "")
+            motion = snap.get("motion")
+            if motion:
+                print("主板分钟观察", snap["slot"], "耗时", snap["elapsed"], "秒",
+                      "行情变化", motion["state"], "价格变化", motion["changed"],
+                      "成交额增加", motion["amount_up"], "盘中分", snap.get("pulse"))
+    comparison = info.get("minute")
+    if comparison:
+        print("同分钟对照", comparison["slot"], "双源封板", comparison["shared"],
+              "龙头候选", len(comparison["leaders"]), "暂停原因", comparison.get("paused", "无"))
     for page, feed in info.get("market", {}).items():
         print(page, feed.get("state"), feed.get("slot") or "—", feed.get("error") or "")
 

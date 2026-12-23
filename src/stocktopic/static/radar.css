@@ -37,3 +37,24 @@
 .board-bar i:last-child {background:var(--fall,#169875)}
 #sentiment .board-panel .radar-warn {color:var(--rise)}
 #sentiment .board-panel dd {font-size:clamp(15px,1.6vw,20px)}
+
+.minute-pulse {display:grid;grid-template-columns:1.55fr repeat(3,1fr);gap:12px;margin-top:16px}
+.minute-pulse div {color:var(--secondary);font-size:13px}
+.minute-pulse b {display:block;font-size:21px;color:var(--text);margin:3px 0}
+.minute-pulse .rise {color:var(--rise)}
+.minute-pulse .fall {color:var(--fall,#169875)}
+.minute-panel {margin:15px 0 20px;padding:15px 0 5px;border-block:1px solid var(--separator)}
+.minute-panel h4 {font-size:16px; margin:0 0 7px}
+.minute-panel p+h4 {margin-top:18px}
+.minute-scroll {overflow-x:auto;max-width:100%}
+.minute-panel table {border-collapse:collapse;width:100%;font-size:13px}
+.minute-panel :is(th,td) {text-align:right;padding:10px 6px;white-space:nowrap}
+.minute-panel th:first-child {text-align:left}
+.minute-panel thead {color:var(--secondary);background:var(--surface-soft)}
+.minute-panel tr+tr {border-top:1px solid var(--separator)}
+#marketRadar .minute-panel summary span {overflow-wrap:anywhere}
+@media(max-width:760px){
+  .minute-pulse {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #marketRadar .minute-panel summary {grid-template-columns:minmax(0,1fr) auto auto}
+  #marketRadar .minute-panel summary span:nth-child(3) {grid-row:3;grid-column:1/3}
+}

@@ -1,14 +1,14 @@
-"""Independent five-minute CCW radar and Tushare close reconciliation."""
+"""Independent one-minute CCW radar and Tushare close reconciliation."""
 from __future__ import annotations
 
-import asyncio
 import json
-import logging
 import zlib
 from datetime import datetime, timedelta
 
+from .board_quotes import pair_minute
 from .ccw_market import read_market, sample
 from .market_clock import MarketClock
+from .minute_clock import MAX_AGE, minute_slot, run_minutes
 from .providers.ccw import REQUESTS_PER_SECOND, CCWError, Client, transport
 from .radar import discover, heat_groups, hot_snapshot
 
@@ -17,14 +17,13 @@ RETRYABLE_CLOSE = {
     "http_404", "http_429", "http_500", "http_502", "http_503", "http_504",
     "connection_failed", "timeout", "empty_unverified", "stale",
 }
-logger = logging.getLogger(__name__)
 
 
 def target(db, now, live):
     day = now.strftime("%Y%m%d")
     opened = db.calendar_status(day)
-    if opened and live and MarketClock.session_name(now) in ("morning", "afternoon"):
-        return day, MarketClock.five_minute_slot(now)
+    if opened and live and minute_slot(now):
+        return day, minute_slot(now)
     if opened and live and "0930" <= now.strftime("%H%M") < "1645":
         return None, None  # Preserve the last intraday job through lunch and close.
     if opened and now.strftime("%H%M") >= "1645":
@@ -44,12 +43,15 @@ def rank_feed(provider, day):
     )
 
 
-def heat_watch(db, provider, now):
+def heat_watch(db, provider, now, *, minute=False):
     day = now.strftime("%Y%m%d")
-    if not db.calendar_status(day) or MarketClock.session_name(now) not in ("morning", "afternoon"):
+    if not minute_slot(now) or not db.calendar_status(day):
         return None
     cache = json.loads(db.get_metadata("radar_heat") or "{}")
-    if cache.get("day") == day and 0 <= now.timestamp() - cache["checked"] < 1200:
+    if cache.get("day") == day and (
+        cache.get("slot") == minute_slot(now) if minute else
+        0 <= now.timestamp() - cache["checked"] < 1200
+    ):
         return cache
     result = {"day": day, "checked": now.timestamp(), "time": None, "ranks": {}, "groups": []}
     try:
@@ -64,6 +66,7 @@ def heat_watch(db, provider, now):
             result = {**cache, "checked": now.timestamp(), "delayed": True}
         else:
             result["unavailable"] = True
+    result["slot"] = minute_slot(now)
     db.set_metadata("radar_heat", json.dumps(result))
     return result
 
@@ -144,8 +147,8 @@ def collect(db, provider, client, day, slot, now, watch=None, enrich=False):
 
 def tick(db, provider, cfg, now):
     now = MarketClock.normalize(now)
-    watch = heat_watch(db, provider, now)
     active = bool(cfg.ccw_radar_enabled and cfg.ccw_api_key)
+    watch = heat_watch(db, provider, now, minute=active)
     day, slot = target(db, now, active)
     if not day or not slot:
         return
@@ -197,6 +200,8 @@ def tick(db, provider, cfg, now):
         "target": identity, "ok": bool(data), "at": now.isoformat(),
         "sources": health, "fplztyy_mode": mode, "kept_close": bool(existing_data and not data),
     }))
+    if client and data and slot != "close" and cfg.board_quotes_enabled:
+        pair_minute(db, cfg, day, slot)
     if client and slot != "close" and cfg.ccw_overview_enabled:
         sample(db, client, day, slot, now)
 
@@ -228,8 +233,8 @@ def read(db, cfg, day=None, now=None):
             source_time = MarketClock.normalize(datetime.fromisoformat(stamp))
             source_age = (now - source_time).total_seconds()
             age = max(age, source_age)
-        current = (active and data["day"] == now.strftime("%Y%m%d") and 0 <= age <= 600
-                   and job.get("ok") and MarketClock.session_name(now) in ("morning", "afternoon"))
+        current = (active and data["day"] == now.strftime("%Y%m%d") and 0 <= age <= MAX_AGE
+                   and job.get("ok") and minute_slot(now) is not None)
         state = ("live" if data["timestamp"] else "unverified") if current else "stale"
     heat = json.loads(db.get_metadata("radar_heat") or "{}")
     if heat.get("day") != now.strftime("%Y%m%d") or day and day != heat.get("day"):
@@ -251,14 +256,8 @@ def read(db, cfg, day=None, now=None):
 async def run_radar(service):
     if not service.settings.radar_enabled:
         return
-    stop = service._stop_event
-    while not stop.is_set():
-        try:
-            await asyncio.to_thread(tick, service.database, service.provider,
-                                    service.settings, service.clock.china_now())
-        except Exception as exc:
-            logger.warning("Radar collection paused (%s)", type(exc).__name__)
-        try:
-            await asyncio.wait_for(stop.wait(), 30)
-        except TimeoutError:
-            pass
+
+    def work():
+        tick(service.database, service.provider, service.settings, service.clock.china_now())
+
+    await run_minutes(service, work, "Radar")

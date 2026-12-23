@@ -6,6 +6,7 @@ import re
 from datetime import datetime, timedelta
 
 from .market_clock import MarketClock
+from .minute_clock import MAX_AGE, minute_slot
 from .providers.ccw import CCWError, table_rows
 
 PAGES = ("scqx", "tck")
@@ -91,13 +92,13 @@ def read_market(db, cfg, now, day=None):
         return {}
     today = now.strftime("%Y%m%d")
     day = day or today
-    live = day == today and MarketClock.session_name(now) in ("morning", "afternoon")
+    live = day == today and minute_slot(now) is not None
     result = {}
     with db.connect() as con:
         for page in PAGES:
             rows = con.execute(
                 "SELECT slot,payload FROM ccw_observations WHERE day=? AND page=? "
-                "ORDER BY slot DESC LIMIT 55", (day, page),
+                "ORDER BY slot DESC LIMIT 240", (day, page),
             ).fetchall()
             last_error = None
             for slot, raw in rows:
@@ -110,7 +111,7 @@ def read_market(db, cfg, now, day=None):
                 if ts:
                     times.append(MarketClock.normalize(datetime.fromisoformat(ts)))
                 fresh = live and not last_error and all(
-                    -60 <= (now - t).total_seconds() <= 600 for t in times
+                    -60 <= (now - t).total_seconds() <= MAX_AGE for t in times
                 )
                 state = ("live" if ts else "unverified") if fresh else "stale"
                 result[page] = dict(data, day=day, slot=slot, state=state, error=last_error)

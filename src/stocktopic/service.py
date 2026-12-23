@@ -1903,6 +1903,8 @@ class StockTopicService:
                 "tushare": True,
                 "tushare_transport": self.provider.transport,
                 "tushare_rt_k_enabled": self.settings.tushare_rt_k_enabled,
+                "observation_interval_seconds": 60,
+                "board_quotes_enabled": self.settings.board_quotes_enabled,
                 "ccw_radar": bool(self.settings.radar_enabled and self.settings.ccw_api_key
                                   and self.settings.ccw_radar_enabled),
                 "openai": self.explainer.enabled,

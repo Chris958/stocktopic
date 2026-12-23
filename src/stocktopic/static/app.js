@@ -1149,4 +1149,16 @@ async function restoreSession() {
 
 if (location.pathname === '/sentiment') setView('sentiment');
 restoreSession();
-setInterval(() => { if (state.authenticated && document.visibilityState === 'visible') load(); }, 60_000);
+// Refresh near the end of the minute, after the independent page scans normally finish.
+function refreshOnMinute() {
+  const now = Date.now();
+  const delay = (50000 - now % 60000 + 60000) % 60000 || 60000;
+  setTimeout(() => {
+    if (state.authenticated && document.visibilityState === 'visible') load();
+    refreshOnMinute();
+  }, delay);
+}
+refreshOnMinute();
+document.addEventListener('visibilitychange', () => {
+  if (state.authenticated && document.visibilityState === 'visible') load();
+});

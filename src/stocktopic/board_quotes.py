@@ -1,7 +1,6 @@
 """Separate research snapshots. No writes to the formal quote, theme or order tables."""
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import shutil
@@ -11,6 +10,8 @@ from contextlib import closing
 from datetime import datetime
 
 from .market_clock import MarketClock
+from .minute_clock import MAX_AGE, minute_slot, previous_slot, run_minutes
+from .minute_research import pulse, research
 from .providers.board import identity, pages, profile, quote, route
 from .providers.ccw import CCWError, Client
 from .providers.dcag_codec import tcp_pages
@@ -30,11 +31,13 @@ def open_cache(db, cfg=None):
     con.row_factory = sqlite3.Row
     con.execute("""CREATE TABLE IF NOT EXISTS scans(
         day TEXT, slot TEXT, summary TEXT NOT NULL, payload BLOB, PRIMARY KEY(day,slot))""")
+    con.execute("""CREATE TABLE IF NOT EXISTS minute_pairs(
+        day TEXT, slot TEXT, payload TEXT NOT NULL, PRIMARY KEY(day,slot))""")
     return con
 
 
 def active(now):
-    return MarketClock.session_name(now) in ("morning", "afternoon")
+    return minute_slot(now) is not None
 
 
 def summarize(universe, limits, batches, now, stats):
@@ -89,11 +92,82 @@ def summarize(universe, limits, batches, now, stats):
     return valid
 
 
+def _previous(con, day, slot):
+    row = con.execute("SELECT summary,payload FROM scans WHERE day=? AND slot=?",
+                      (day, previous_slot(day, slot))).fetchone()
+    if not row or not row[1]:
+        return {}, {}
+    return json.loads(row[0]), json.loads(zlib.decompress(row[1]))
+
+
+def pair_minute(db, cfg, day, slot):
+    """Called after each independent commit. The second finisher has both snapshots."""
+    if not (cfg.radar_enabled and cfg.ccw_radar_enabled and cfg.board_quotes_enabled
+            and cache_path(db, cfg).is_file()):
+        return
+    try:
+        with closing(open_cache(db, cfg)) as cache, cache:
+            if cache.execute("SELECT 1 FROM minute_pairs WHERE day=? AND slot=?",
+                             (day, slot)).fetchone():
+                return
+            current = cache.execute("SELECT summary,payload FROM scans WHERE day=? AND slot=?",
+                                    (day, slot)).fetchone()
+            if not current or not current[1]:
+                return
+            with db.connect() as con:
+                radar = con.execute("SELECT payload FROM radar_snapshots WHERE day=? AND slot=?",
+                                    (day, slot)).fetchone()
+                if not radar:
+                    return
+                prev = con.execute("SELECT payload FROM radar_snapshots WHERE day=? AND slot=?",
+                                   (day, previous_slot(day, slot))).fetchone()
+            stats = json.loads(current[0])
+            if "motion" not in stats:
+                return
+            _, prior = _previous(cache, day, slot)
+            data = research(db, stats, json.loads(zlib.decompress(current[1])),
+                            json.loads(radar[0]), prior, json.loads(prev[0]) if prev else {})
+            if data:
+                cache.execute("INSERT OR IGNORE INTO minute_pairs VALUES(?,?,?)",
+                              (day, slot, json.dumps(data, ensure_ascii=False)))
+    except Exception as exc:
+        logger.warning("Minute comparison unavailable (%s)", type(exc).__name__)
+
+
+def read_pair(db, cfg, board, radar, now=None):
+    """A scan may be in flight. Only return a complete matching pair with its own time."""
+    snap = board.get("snapshot")
+    pool = radar.get("snapshot")
+    if (not snap or not pool or not snap.get("motion")
+            or snap["day"] != pool["day"] or radar["state"] not in ("live", "unverified")
+            or board["state"] not in ("live", "unverified", "collecting")):
+        return None
+    now = MarketClock.normalize(now or MarketClock.china_now())
+    if not active(now) or snap["day"] != now.strftime("%Y%m%d"):
+        return None
+    try:
+        path = cache_path(db, cfg).resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(path, uri=True, timeout=1)) as con:
+            row = con.execute("SELECT payload FROM minute_pairs WHERE day=? AND slot=?",
+                              (snap["day"], min(snap["slot"], pool["slot"]))).fetchone()
+        if row:
+            data = json.loads(row[0])
+            times = [data["finished"], data["captured"]]
+            if data.get("source_time"):
+                times.append(data["source_time"])
+            if all(-60 <= (now - MarketClock.normalize(datetime.fromisoformat(t))).total_seconds()
+                   <= MAX_AGE for t in times):
+                return data
+    except (sqlite3.Error, KeyError, TypeError, ValueError):
+        logger.warning("Minute snapshot unavailable")
+    return None
+
+
 def tick(db, cfg, now=None):
     started = MarketClock.normalize(now or MarketClock.china_now())
     if not cfg.board_quotes_enabled or not active(started):
         return
-    day, slot = started.strftime("%Y%m%d"), MarketClock.five_minute_slot(started)
+    day, slot = started.strftime("%Y%m%d"), minute_slot(started)
     if not db.calendar_status(day):
         return
     stats = {"day": day, "slot": slot, "started": started.isoformat(timespec="seconds"),
@@ -109,6 +183,8 @@ def tick(db, cfg, now=None):
         if not con.execute("INSERT OR IGNORE INTO scans VALUES(?,?,?,NULL)",
                            (day, slot, json.dumps(stats))).rowcount:
             return
+        con.execute("DELETE FROM minute_pairs WHERE day NOT IN "
+                    "(SELECT DISTINCT day FROM scans ORDER BY day DESC LIMIT 3)")
         con.execute("DELETE FROM scans WHERE day NOT IN "
                     "(SELECT DISTINCT day FROM scans ORDER BY day DESC LIMIT 3)")
     payload = None
@@ -139,7 +215,11 @@ def tick(db, cfg, now=None):
                 or (stats["date_verified"] and finished.timestamp() - stats["oldest"] > 600)
                 or (finished - started).total_seconds() > 180):
             raise CCWError("expired")
-        stats.update(state="ok", finished=finished.isoformat(timespec="seconds"))
+        with closing(open_cache(db, cfg)) as con:
+            old, prior = _previous(con, day, slot)
+        pulse(rows, stats, prior, old)
+        stats.update(state="ok", finished=finished.isoformat(timespec="seconds"),
+                     elapsed=round((finished-started).total_seconds(), 1))
         payload = zlib.compress(json.dumps(rows, ensure_ascii=False).encode(), 3)
     except CCWError as exc:
         stats.update(state="failed", error=str(exc))
@@ -151,6 +231,8 @@ def tick(db, cfg, now=None):
     with closing(open_cache(db, cfg)) as con, con:
         con.execute("UPDATE scans SET summary=?,payload=? WHERE day=? AND slot=?",
                     (json.dumps(stats), payload, day, slot))
+    if payload:
+        pair_minute(db, cfg, day, slot)
 
 
 def read(db, cfg, now=None, *, include_rows=False):
@@ -175,15 +257,21 @@ def read(db, cfg, now=None, *, include_rows=False):
         if not good:
             return {"state": job["state"], "job": job}
         data = json.loads(good[0])
-        state = "collecting" if job["state"] == "collecting" else "stale"
+        state = "stale"
+        if (job["state"] == "collecting" and active(now)
+                and (now - datetime.fromisoformat(job["started"])).total_seconds() <= 180):
+            state = "collecting"
         if active(now) and job["state"] == "ok":
             if data["source"] == "dcag_tcp":
-                age = (now - datetime.fromisoformat(data["finished"])).total_seconds()
-                if 0 <= age <= 600:
+                age = (now - datetime.fromisoformat(data["started"])).total_seconds()
+                if 0 <= age <= MAX_AGE:
                     state = "unverified"
-            elif (now.timestamp() - data["oldest"] <= 600
+            elif (now.timestamp() - data["oldest"] <= MAX_AGE
                   and data["newest"] <= now.timestamp() + 60):
                 state = "live"
+        if state in ("live", "unverified") and data.get("motion", {}).get("state") in (
+                "regressed", "frozen"):
+            state = "suspect"
         result = {"state": state, "job": job, "snapshot": data}
         if include_rows:
             result["rows"] = json.loads(zlib.decompress(good[1]))
@@ -195,13 +283,4 @@ def read(db, cfg, now=None, *, include_rows=False):
 async def run_board(service):
     if not service.settings.board_quotes_enabled:
         return
-    stop = service._stop_event
-    while not stop.is_set():
-        try:
-            await asyncio.to_thread(tick, service.database, service.settings)
-        except Exception as exc:
-            logger.warning("Board worker failed (%s)", type(exc).__name__)
-        try:
-            await asyncio.wait_for(stop.wait(), 30)
-        except TimeoutError:
-            pass
+    await run_minutes(service, lambda: tick(service.database, service.settings), "Board")

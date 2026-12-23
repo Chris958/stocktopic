@@ -173,7 +173,8 @@ def discover(db, day, sources, hot, until):
         themes.append({"name": name, "count": len(members), "direct": direct,
                        "phase": phase, "height": members[0]["height"], "members": members})
     themes.sort(key=lambda t: (-t["count"], -(t["height"] or 0), -t["direct"], t["name"]))
-    return {"themes": themes, "pool_size": len(pool), "primary": primary, "rejected": rejected,
+    return {"themes": themes, "pool_size": len(pool), "pool_codes": sorted(pool),
+            "primary": primary, "rejected": rejected,
             "matched": sum(len(item["sources"]) > 1 for item in pool.values())}
 
 

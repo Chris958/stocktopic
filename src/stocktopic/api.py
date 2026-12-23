@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .board_quotes import read as read_board
-from .board_quotes import run_board
+from .board_quotes import read_pair, run_board
 from .ccw_market import read_market
 from .config import Settings
 from .dashboard_diagnostics import (
@@ -190,6 +190,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                             include_rows=True)
             rows = board.pop("rows", {})
             result["board"] = board
+            result["minute"] = await asyncio.to_thread(
+                read_pair, service.database, service.settings, board, result
+            )
             snap = result.get("snapshot")
             if (snap and result["state"] == board["state"] == "live"
                     and snap["day"] == board["snapshot"]["day"]

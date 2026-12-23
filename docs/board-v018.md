@@ -1,5 +1,7 @@
 # StockTopic V0.18 · 沪深主板行情观察
 
+> 本页描述 V0.18 的旧调度策略。当前版本的频率、有效期和评分见 [V0.19](minute-v019.md)。
+
 ## 在已配置 CCW 的 Mac mini 上切换到 dcag TCP
 
 ```bash
