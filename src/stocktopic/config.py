@@ -86,6 +86,8 @@ class Settings:
     ccw_overview_enabled: bool = False
     radar_enabled: bool = True
     board_quotes_enabled: bool = False
+    board_source: str = "eastmoney_https"
+    dcag_plan: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls, require_secrets: bool = True) -> Settings:
@@ -96,6 +98,9 @@ class Settings:
             raise RuntimeError(
                 "Missing required environment variable: TUSHARE_MCP_URL or TUSHARE_TOKEN"
             )
+        board_source = os.getenv("STOCKTOPIC_BOARD_SOURCE", "eastmoney_https").strip()
+        if board_source not in {"eastmoney_https", "dcag_tcp"}:
+            raise RuntimeError("Invalid STOCKTOPIC_BOARD_SOURCE")
         db_path = Path(os.getenv("STOCKTOPIC_DB_PATH", "./data/stocktopic.sqlite3"))
         archive_dir = Path(os.getenv("STOCKTOPIC_ARCHIVE_DIR", "./data/archive"))
         admin_password = os.getenv("ADMIN_PASSWORD", "").strip()
@@ -128,6 +133,8 @@ class Settings:
             ccw_backup_enabled=_env_bool("CCW_BACKUP_ENABLED", False),
             ccw_allow_http=_env_bool("CCW_ALLOW_HTTP", False),
             ccw_overview_enabled=_env_bool("CCW_OVERVIEW_ENABLED", False),
+            board_source=board_source,
+            dcag_plan=os.getenv("STOCKTOPIC_DCAG_PLAN", ""),
             board_quotes_enabled=_env_bool("STOCKTOPIC_BOARD_QUOTES", False),
             radar_enabled=_env_bool("STOCKTOPIC_RADAR_ENABLED", True),
             db_path=db_path,

@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from .board import FIELDS, MAX_PAGES, SIZE, number
+from .board import FIELDS, MAX_PAGES, SIZE, TCP_EXTRA, number
 from .ccw import CCWError
 
 MAX_FRAME = 2 * 1024 * 1024
@@ -103,7 +103,8 @@ def normalized(row: Mapping, timestamp=None):
         stamp = number(timestamp)
     # Missing exchange times remain missing. Local receipt time is never a substitute.
     return {"f12": code, "f13": market, "f14": str(row.get("name") or ""),
-            "f124": stamp, **{target: number(row.get(key)) for key, target in FIELDS.items()}}
+            "f124": stamp, **{key: number(row.get(key)) for key in TCP_EXTRA},
+            **{target: number(row.get(key)) for key, target in FIELDS.items()}}
 
 
 @dataclass(frozen=True)

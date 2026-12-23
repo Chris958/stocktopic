@@ -16,8 +16,8 @@ if [[ ! "$installed_dir" -ef "$PWD" ]]; then
   exit 1
 fi
 mode="${1:-enable}"
-if [[ "$mode" != enable && "$mode" != disable ]]; then
-  echo '用法 bash scripts/upgrade_v018.sh [enable|disable]' >&2
+if [[ "$mode" != enable && "$mode" != disable && "$mode" != tcp ]]; then
+  echo '用法 bash scripts/upgrade_v018.sh [enable|disable|tcp]' >&2
   exit 1
 fi
 "$python_bin" - "$mode" <<'PY'
@@ -47,10 +47,10 @@ if not cfg.db_path.is_file():
 with closing(sqlite3.connect(cfg.db_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
     db.execute("SELECT day FROM radar_snapshots LIMIT 1")
 create_app(cfg)
-enable = sys.argv[1] == "enable"
+enable = sys.argv[1] != "disable"
 if enable and shutil.disk_usage(cfg.db_path.parent).free < 1024**3:
     raise SystemExit("可用空间低于 1 GiB，未启用新采集器。")
-if cfg.board_quotes_enabled != enable:
+if sys.argv[1] != "tcp" and cfg.board_quotes_enabled != enable:
     root = Path("data/backups")
     root.mkdir(parents=True, exist_ok=True)
     dest = Path(tempfile.mkdtemp(prefix="v018-config-", dir=root)) / ".env"
@@ -60,6 +60,9 @@ if cfg.board_quotes_enabled != enable:
     write_updates({"STOCKTOPIC_BOARD_QUOTES": str(enable).lower()})
 print("原有主库不做全量复制，行情缓存独立保存。")
 PY
+if [[ "$mode" == tcp ]]; then
+  "$python_bin" scripts/ccw.py activate-tcp
+fi
 if launchctl print "$service" >/dev/null 2>&1; then
   launchctl kickstart -k "$service"
 else
@@ -83,7 +86,12 @@ for attempt in range(60):
             conn.request("GET", "/api/v1/board-quotes?size=1",
                          headers={"Authorization": "Bearer " + cfg.app_api_token})
             r = conn.getresponse()
-            state = json.load(r).get("state")
+            board = json.load(r)
+            state = board.get("state")
+            source = (board.get("job") or {}).get("source") or board.get("source")
+            if sys.argv[1] == "tcp" and source != "dcag_tcp":
+                time.sleep(2)
+                continue
             if r.status == 200 and state and (state == "disabled") == (sys.argv[1] == "disable"):
                 print("V0.18 服务正常，rt_k 已关闭，主板采集状态", state)
                 break

@@ -8,22 +8,25 @@ import shutil
 import sqlite3
 import zlib
 from contextlib import closing
+from datetime import datetime
 
 from .market_clock import MarketClock
 from .providers.board import identity, pages, profile, quote, route
 from .providers.ccw import CCWError, Client
+from .providers.dcag_codec import tcp_pages
 
 logger = logging.getLogger(__name__)
 MIN_COUNT = 2000
 MIN_COVERAGE = 0.98
 
 
-def cache_path(db):
-    return db.path.with_name(db.path.name + ".board.sqlite3")
+def cache_path(db, cfg=None):
+    suffix = ".dcag.sqlite3" if cfg and cfg.board_source == "dcag_tcp" else ".board.sqlite3"
+    return db.path.with_name(db.path.name + suffix)
 
 
-def open_cache(db):
-    con = sqlite3.connect(cache_path(db), timeout=5)
+def open_cache(db, cfg=None):
+    con = sqlite3.connect(cache_path(db, cfg), timeout=5)
     con.row_factory = sqlite3.Row
     con.execute("""CREATE TABLE IF NOT EXISTS scans(
         day TEXT, slot TEXT, summary TEXT NOT NULL, payload BLOB, PRIMARY KEY(day,slot))""")
@@ -35,6 +38,7 @@ def active(now):
 
 
 def summarize(universe, limits, batches, now, stats):
+    undated = stats.get("source") == "dcag_tcp"
     seen, valid = set(), {}
     stats.update(expected=len(universe), received=0, matched=0, accepted=0, pages=0, rejected={})
     for batch in batches:
@@ -48,7 +52,8 @@ def summarize(universe, limits, batches, now, stats):
             if code not in universe:
                 continue
             stats["matched"] += 1
-            row = quote(raw, code, universe[code]["name"], now, stats["rejected"])
+            row = quote(raw, code, universe[code]["name"], now, stats["rejected"],
+                        undated=undated)
             if row:
                 valid[code] = row
                 stats["accepted"] += 1
@@ -74,8 +79,9 @@ def summarize(universe, limits, batches, now, stats):
         touched = last == top or round((row["high"] or 0) * 100) == top
         touches += touched
         failed += touched and last != top
-    newest = max(row["timestamp"] for row in valid.values())
-    oldest = min(row["timestamp"] for row in valid.values())
+    newest = None if undated else max(row["timestamp"] for row in valid.values())
+    oldest = None if undated else min(row["timestamp"] for row in valid.values())
+    stats["date_verified"] = not undated
     stats.update(up=up, down=down, flat=len(valid)-up-down, bounded=bounded,
                  limit_up=sealed if bounded else None, limit_down=falling if bounded else None,
                  touched=touches if bounded else None, opened=failed if bounded else None,
@@ -91,8 +97,8 @@ def tick(db, cfg, now=None):
     if not db.calendar_status(day):
         return
     stats = {"day": day, "slot": slot, "started": started.isoformat(timespec="seconds"),
-             "state": "collecting", "source": "eastmoney_https"}
-    with closing(open_cache(db)) as con, con:
+             "state": "collecting", "source": cfg.board_source}
+    with closing(open_cache(db, cfg)) as con, con:
         prev = con.execute("SELECT summary FROM scans WHERE day=? ORDER BY slot DESC LIMIT 1",
                            (day,)).fetchone()
         last = json.loads(prev[0]) if prev else {}
@@ -112,20 +118,25 @@ def tick(db, cfg, now=None):
         universe = db.active_stock_map()
         if len(universe) < MIN_COUNT:
             raise CCWError("universe_incomplete")
-        if not stats.get("dcag") and cfg.ccw_radar_enabled and cfg.ccw_api_key:
-            stats["dcag"] = profile(Client(cfg, db))
-        stats["source"] = route(stats.get("dcag", {}))
+        if cfg.board_source == "dcag_tcp":
+            stats.update(dcag={"form": "tcp"}, date_verified=False, retries=0)
+            stream = tcp_pages(cfg.dcag_plan, progress=stats)
+        else:
+            if not stats.get("dcag") and cfg.ccw_radar_enabled and cfg.ccw_api_key:
+                stats["dcag"] = profile(Client(cfg, db))
+            stats["source"] = route(stats.get("dcag", {}))
+            stream = pages(stats["source"], progress=stats)
         limits = db.daily_limit_map(started.date().isoformat())
         # A later page can legitimately be more than 60s newer than the first.
         # Evaluate the whole batch at arrival, still enforcing the 10-minute TTL.
         batches = []
-        for batch in pages(stats["source"], progress=stats):
+        for batch in stream:
             batches.append(batch)
             stats["pages"] = len(batches)
         finished = MarketClock.normalize(now or MarketClock.china_now())
         rows = summarize(universe, limits, batches, finished, stats)
         if (not active(finished) or finished.date() != started.date()
-                or finished.timestamp() - stats["oldest"] > 600
+                or (stats["date_verified"] and finished.timestamp() - stats["oldest"] > 600)
                 or (finished - started).total_seconds() > 180):
             raise CCWError("expired")
         stats.update(state="ok", finished=finished.isoformat(timespec="seconds"))
@@ -137,7 +148,7 @@ def tick(db, cfg, now=None):
     except Exception as exc:
         logger.warning("Board snapshot skipped (%s)", type(exc).__name__)
         stats.update(state="failed", error="collection_failed")
-    with closing(open_cache(db)) as con, con:
+    with closing(open_cache(db, cfg)) as con, con:
         con.execute("UPDATE scans SET summary=?,payload=? WHERE day=? AND slot=?",
                     (json.dumps(stats), payload, day, slot))
 
@@ -147,9 +158,9 @@ def read(db, cfg, now=None, *, include_rows=False):
         return {"state": "disabled"}
     now = MarketClock.normalize(now or MarketClock.china_now())
     day = now.strftime("%Y%m%d")
-    path = cache_path(db)
+    path = cache_path(db, cfg)
     if not path.is_file():
-        return {"state": "waiting"}
+        return {"state": "waiting", "source": cfg.board_source}
     try:
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True,
                                      timeout=1)) as con:
@@ -159,16 +170,21 @@ def read(db, cfg, now=None, *, include_rows=False):
             good = con.execute(f"SELECT {columns} FROM scans WHERE day=? AND payload IS NOT NULL "
                                "ORDER BY slot DESC LIMIT 1", (day,)).fetchone()
         if not recent:
-            return {"state": "waiting"}
+            return {"state": "waiting", "source": cfg.board_source}
         job = json.loads(recent[0])
         if not good:
             return {"state": job["state"], "job": job}
         data = json.loads(good[0])
-        fresh = (active(now) and job["state"] == "ok"
-                 and now.timestamp() - data["oldest"] <= 600
-                 and data["newest"] <= now.timestamp() + 60)
         state = "collecting" if job["state"] == "collecting" else "stale"
-        result = {"state": "live" if fresh else state, "job": job, "snapshot": data}
+        if active(now) and job["state"] == "ok":
+            if data["source"] == "dcag_tcp":
+                age = (now - datetime.fromisoformat(data["finished"])).total_seconds()
+                if 0 <= age <= 600:
+                    state = "unverified"
+            elif (now.timestamp() - data["oldest"] <= 600
+                  and data["newest"] <= now.timestamp() + 60):
+                state = "live"
+        result = {"state": state, "job": job, "snapshot": data}
         if include_rows:
             result["rows"] = json.loads(zlib.decompress(good[1]))
         return result

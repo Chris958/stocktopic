@@ -23,6 +23,8 @@ FIELDS = {
     "previous_close": "f18", "total_market_value": "f20", "float_market_value": "f21",
     "speed_percent": "f22", "pb": "f23", "net_inflow": "f62",
 }
+TCP_EXTRA = ("current_hands", "net_inflow_speed", "rising_days", "month_change_percent",
+             "year_change_percent", "one_month_change_percent", "one_year_change_percent")
 SIZE = 100
 MAX_PAGES = 80
 RETRY_DELAYS = (2, 5)
@@ -175,7 +177,7 @@ def identity(raw):
     return code + (".SH" if market == "1" else ".SZ")
 
 
-def inspect_quote(raw, code, name, now):
+def inspect_quote(raw, code, name, now, *, undated=False):
     """Check row structure and exchange date. Intraday freshness is enforced by quote."""
     if not is_mainboard(code):
         return None, "outside"
@@ -194,6 +196,9 @@ def inspect_quote(raw, code, name, now):
         if fields[key] is not None and fields[key] < 0:
             fields[key] = None
     stamp = number(raw.get("f124"))
+    if undated and raw.get("f124") is None:
+        fields.update({key: number(raw.get(key)) for key in TCP_EXTRA})
+        return dict(fields, code=code, name=name, timestamp=None), None
     if stamp and stamp > 1e12:
         stamp /= 1000
     if not stamp or stamp <= 0:
@@ -205,9 +210,9 @@ def inspect_quote(raw, code, name, now):
     return dict(fields, code=code, name=name, timestamp=int(stamp)), None
 
 
-def quote(raw, code, name, now, rejected=None):
-    row, reason = inspect_quote(raw, code, name, now)
-    if row and now.timestamp() - row["timestamp"] > 600:
+def quote(raw, code, name, now, rejected=None, *, undated=False):
+    row, reason = inspect_quote(raw, code, name, now, undated=undated)
+    if row and row["timestamp"] is not None and now.timestamp() - row["timestamp"] > 600:
         row, reason = None, "stale"
     if reason and rejected is not None:
         rejected[reason] = rejected.get(reason, 0) + 1

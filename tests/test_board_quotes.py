@@ -200,6 +200,28 @@ class BoardTests(unittest.TestCase):
             for table in ("quote_snapshots", "radar_snapshots", "sentiment_inputs"):
                 self.assertFalse(con.execute(f"SELECT 1 FROM {table}").fetchone())
 
+    def test_tcp_mode_isolated_and_never_live_or_fallback(self):
+        cfg = replace(self.cfg, board_source="dcag_tcp")
+        rows = [dict(row, f124=None) for row in self.rows]
+        with (patch.object(b, "profile") as descriptor, patch.object(b, "pages") as https,
+              patch.object(b, "tcp_pages", side_effect=[[rows], CCWError("tcp_timeout")])):
+            self.assertEqual(b.read(self.db, cfg, NOW)["source"], "dcag_tcp")
+            b.tick(self.db, cfg, NOW)
+            data = b.read(self.db, cfg, NOW, include_rows=True)
+            self.assertEqual(data["state"], "unverified")
+            self.assertFalse(data["snapshot"]["date_verified"])
+            self.assertIsNone(data["rows"]["600000.SH"]["timestamp"])
+            self.assertEqual(b.read(self.db, self.cfg, NOW)["state"], "waiting")
+            self.assertEqual(b.read(self.db, cfg, NOW+timedelta(seconds=601))["state"], "stale")
+            later = NOW + timedelta(minutes=5)
+            b.tick(self.db, cfg, later)
+            data = b.read(self.db, cfg, later)
+            self.assertEqual(data["state"], "stale")
+            self.assertEqual(data["job"]["error"], "tcp_timeout")
+            self.assertEqual(data["snapshot"]["slot"], "10:00")
+            descriptor.assert_not_called()
+            https.assert_not_called()
+
     def test_auth_and_paging(self):
         with patch.object(b, "profile", return_value={}), patch.object(b, "pages",
                                                                     return_value=[self.rows]):
@@ -224,7 +246,8 @@ class BoardTests(unittest.TestCase):
         with (patch("stocktopic.api.read_radar") as radar,
               patch("stocktopic.api.read_board") as feed):
             for slot, status, expected in (("10:00", "live", True), ("10:05", "live", False),
-                                           ("10:00", "stale", False)):
+                                           ("10:00", "stale", False),
+                                           ("10:00", "unverified", False)):
                 radar.return_value = {"state": "live", "snapshot": {
                     "day": DAY, "slot": "10:00", "themes": [{"members": [{"code": code}]}]}}
                 feed.return_value = {"state": status, "snapshot": {"day": DAY, "slot": slot},

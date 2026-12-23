@@ -6,7 +6,7 @@
 
 ## V0.18 · 沪深主板行情观察
 
-已有 V0.17 的 Mac mini 在更新代码后执行 `bash scripts/upgrade_v018.sh`，再用 `.venv/bin/python scripts/ccw.py board-check` 检测实际行情源。新功能独立保存最近三个采集日的盘中行情，在发现与市场情绪中展示覆盖率和时间。详见[部署、数据来源与停用方法](docs/board-v018.md)。
+已配置 CCW 的 Mac mini 更新代码后执行 `bash scripts/upgrade_v018.sh tcp` 启用东财 dcag TCP 行情。在发现与市场情绪中查看主板覆盖率和本机采集时间。此源无行情时间戳，仅供观察。详见[部署、数据来源与停用方法](docs/board-v018.md)。
 
 ## V0.17 · Mac mini 与 CCW 盘中接入
 

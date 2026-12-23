@@ -4,11 +4,14 @@ import getpass
 import http.client
 import json
 import os
+import shutil
 import sys
+import tempfile
 import time
 from collections import Counter
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date
+from pathlib import Path
 
 from configure_integrations import APP_DIR, read_values, write_updates
 
@@ -33,8 +36,12 @@ from stocktopic.providers.ccw import (
     table_rows,
     transport,
 )
+from stocktopic.providers.dcag_codec import extract
 
 HINTS = {
+    "tcp_unknown_schema": "dcag 协议说明无法识别，未切换数据源",
+    "tcp_column_mismatch": "dcag 字段顺序变化，未切换数据源",
+    "tcp_invalid_parameters": "dcag 连接参数或字段格式异常，未切换数据源",
     "http_400": "请求参数不被接受，当天复盘啦请用实时模式且不传日期",
     "http_401": "密钥无效、过期或出口 IP 不在白名单内",
     "http_403": "请核对本接口或查询模式的套餐权限",
@@ -141,17 +148,20 @@ def status(cfg):
     job = board.get("job") or {}
     if board:
         print("沪深主板", board["state"], "最近尝试", job.get("slot", "—"),
-              "数据源", job.get("source", "—"), "dcag", job.get("dcag", {}),
+              "数据源", job.get("source", board.get("source", "—")),
+              "dcag", job.get("dcag", {}),
               "页数", job.get("pages", 0), "名单匹配", job.get("matched", 0),
               "有效", job.get("accepted", 0), "/", job.get("expected", "—"),
               "错误", job.get("error", "无"))
         if job.get("retries") or (job.get("error") and job.get("page")):
             print("最后请求页", job["page"], "本页尝试", job["attempt"],
-                  "整批重试", job["retries"])
+                  "整批重试", job.get("retries", 0))
         if job.get("rejected"):
             print("名单内未通过", job["rejected"])
         if board.get("snapshot"):
-            print("最近合格快照", board["snapshot"]["finished"])
+            snap = board["snapshot"]
+            print("本机采集完成", snap["finished"],
+                  "源时间未核实，仅供观察" if snap.get("date_verified") is False else "")
     for page, feed in info.get("market", {}).items():
         print(page, feed.get("state"), feed.get("slot") or "—", feed.get("error") or "")
 
@@ -215,10 +225,32 @@ def board_audit(db):
     print("盘后未校验盘中 10 分钟时效，未写入快照。")
 
 
+def activate_tcp(cfg, db):
+    if not cfg.ccw_radar_enabled or not cfg.ccw_api_key or cfg.tushare_rt_k_enabled:
+        raise SystemExit("请先确认 CCW 已开启，rt_k 已关闭。")
+    info = Client(cfg, db).get("dcag", {"mode": "realtime"})
+    plan = extract(info)
+    print("dcag TCP 目标", plan.host, plan.port, "每页 100 条")
+    if transport(cfg) == "http":
+        print("CCW 使用明文 HTTP，返回的地址可能被篡改。")
+    if input("核对供应商地址和端口后输入 TCP 启用，回车取消 > ").strip() != "TCP":
+        raise SystemExit("已取消，未更改配置。")
+    root = Path("data/backups")
+    root.mkdir(parents=True, exist_ok=True)
+    dest = Path(tempfile.mkdtemp(prefix="v018-tcp-", dir=root)) / ".env"
+    shutil.copyfile(".env", dest)
+    os.chmod(dest, 0o600)
+    print("配置备份", dest)
+    write_updates({"STOCKTOPIC_BOARD_SOURCE": "dcag_tcp", "STOCKTOPIC_BOARD_QUOTES": "true",
+                   "STOCKTOPIC_DCAG_PLAN": json.dumps(asdict(plan), separators=(",", ":"))})
+    print("已固定 dcag TCP 参数。仅在交易时段采集，失败不回退到 HTTPS。")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["configure", "probe", "disable", "check", "status",
-                                            "board-check", "profiles", "board-audit"])
+                                            "board-check", "profiles", "board-audit",
+                                            "activate-tcp"])
     parser.add_argument("--page", choices=["clszt", "dcag", "scqx", "rx", "fplztyy", "m5",
                                            "ag", "thsag", "clsag", "trade_days", "tck"],
                         default="clszt")
@@ -234,6 +266,9 @@ def main():
                        "CCW_BASE_URL": VENDOR_HTTPS})
         return
     cfg = Settings.from_env(require_secrets=False)
+    if cfg.board_source == "dcag_tcp" and args.action in ("board-audit", "board-check"):
+        print("已启用 dcag TCP，仅读取本机采集状态。")
+        return status(cfg)
     if args.action == "board-audit":
         return board_audit(Database(cfg.db_path, cfg.archive_dir, read_only=True))
     if args.action == "status":
@@ -248,6 +283,8 @@ def main():
     with db.connect() as con:
         if not con.execute("SELECT 1 FROM sqlite_master WHERE name='ccw_pauses'").fetchone():
             raise SystemExit("数据库尚未升级，请先启动 V0.17")
+    if args.action == "activate-tcp":
+        return activate_tcp(cfg, db)
     if args.action in ("board-check", "profiles"):
         client = Client(cfg, db)
         if args.action == "profiles":
