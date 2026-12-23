@@ -33,7 +33,7 @@ def breadth(rows, day):
                 or not 0 < result["up"] + result["down"] < 20000):
             raise CCWError("bad_count")
         mood = row.get("市场情绪")
-        result["mood"] = str(mood)[:24] if mood is not None else ""
+        result["mood"] = str(mood).strip()[:128] if mood is not None else ""
         return result
     raise CCWError("wrong_date")
 
@@ -68,6 +68,10 @@ def observe(client, page, day, now):
     rows = table_rows(data)
     value = breadth(rows, day) if page == "scqx" else themes(rows, now)
     stamp = data.get("updated_at") or data.get("fetched_at")
+    if page == "scqx":
+        value["received_at"] = MarketClock.china_now().isoformat(timespec="seconds")
+        value["time_field"] = ("updated_at" if data.get("updated_at")
+                               else "fetched_at" if stamp else None)
     return dict(value, timestamp=stamp, captured=now.isoformat(timespec="seconds"))
 
 
@@ -82,8 +86,13 @@ def sample(db, client, day, slot, now):
         with db.connect() as con:
             con.execute("INSERT OR REPLACE INTO ccw_observations VALUES(?,?,?,?)",
                         (day, slot, page, json.dumps(data, ensure_ascii=False)))
-            con.execute("DELETE FROM ccw_observations WHERE day<?",
-                        ((now - timedelta(days=30)).strftime("%Y%m%d"),))
+            if page == "scqx":
+                con.execute("DELETE FROM ccw_observations WHERE page='scqx' AND day < "
+                            "(SELECT DISTINCT day FROM ccw_observations WHERE page='scqx' "
+                            "ORDER BY day DESC LIMIT 1 OFFSET 59)")
+            else:
+                con.execute("DELETE FROM ccw_observations WHERE page=? AND day<?",
+                            (page, (now - timedelta(days=30)).strftime("%Y%m%d")))
 
 
 def read_market(db, cfg, now, day=None):

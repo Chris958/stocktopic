@@ -64,6 +64,49 @@
       stats + '<p>供应商统计范围与沪深主板不同，以下收盘周期独立计算。</p></article>';
   }
 
+  function comparison(data) {
+    if (!data || day || data.state === 'disabled') return '';
+    const header = '<article id="sm-compare"><div class="sm-head"><h3>盘中情绪对照</h3><span>最近 ' +
+      esc(data.window) + ' 个交易日 · ' + esc(data.days ?? 0) + ' 日有配对</span></div>';
+    if (data.state !== 'tracking') return header + '<p>' + (data.state === 'unavailable'
+      ? '对照记录暂时不可用。' : '等待主板分钟分和 CCW 市场情绪。') + '</p></article>';
+    const x = data.latest;
+    const unit = {number:'数值', points:'分', percent:'百分比', label:'文本'};
+    const describe = r => ({local:'本地缺分', vendor:'CCW 缺值', late:'跨分钟',
+      source_lag:'CCW 时间不符'})[r.reason] || ({same:'同向', opposite:'反向',
+      flat:'至少一方持平'})[r.direction] || unit[r.kind] || '—';
+    const row = cells => '<tr>' + cells.map(v => '<td>' + esc(v) + '</td>').join('') + '</tr>';
+    const table = (title, id, columns, rows) => '<details id="sm-compare-' + id + '"><summary>' +
+      title + '</summary><div class="sm-scroll"><table><thead><tr>' +
+      columns.map(c => '<th>' + c + '</th>').join('') + '</tr></thead><tbody>' +
+      rows.join('') + '</tbody></table></div></details>';
+    const rates = [data.same, data.opposite, data.flat];
+    const total = rates.reduce((a,b) => a + b, 0);
+    let html = header + '<p>' + (x ? '最近配对 ' + date(x.day) + ' ' + esc(x.slot) +
+      ' · ' + esc(describe(x)) : '暂无同分钟有效配对') + '</p><dl class="sm-cards">' +
+      cell('本地主板分', num(x?.local)) + cell('CCW 原值', esc(x?.raw ?? '—')) +
+      cell('配对分钟', esc(data.paired) + ' / ' + esc(data.observed)) +
+      cell('变化同向率', pct(data.agreement)) + '</dl>';
+    if (total) html += '<div class="compare-bar" aria-hidden="true">' +
+      rates.map(v => '<i style="width:' + (100*v/total) + '%"></i>').join('') +
+      '</div><p>同向 ' + data.same + ' 次　反向 ' + data.opposite + ' 次　至少一方持平 ' +
+      data.flat + ' 次</p>';
+    html += '<p>本地使用沪深主板，CCW 范围和量表未确认。按采集分钟配对，其中 ' +
+      data.no_stamp + ' 条缺 CCW 时间。只比较同一时段内相邻分钟、同单位且双方均有变化的数值。' +
+      '同向率不代表预测准确率。</p>';
+    if (data.stamped_moves) html += '<p>仅看连续两分钟均有 CCW 时间记录的 ' +
+      data.stamped_moves + ' 次变化，同向率为 ' + pct(data.stamped_agreement) + '。</p>';
+    if (data.by_label.length) html += table('CCW 标签对应的本地分数', 'label',
+      ['CCW 原值','配对分钟','本地均分'], data.by_label.map(d => row([d.label,d.count,num(d.local_mean)])));
+    html += table('最近 12 条记录', 'recent', ['采集分钟','本地','CCW 原值','状态'],
+      data.recent.map(r => row([date(r.day).slice(5) + ' ' + r.slot, num(r.local), r.raw ?? '—', describe(r)])));
+    html += table('逐日对照', 'days', ['日期','配对 / 采集','同向','反向','持平','同向率'],
+      data.daily.map(d => row([date(d.day), d.paired + ' / ' + d.observed,
+        d.same,d.opposite,d.flat,pct(d.agreement)])));
+    return html + '<p><a href="/api/v1/sentiment/comparison?days=20" ' +
+      'download="stocktopic-mood-20d.json">下载 20 日明细（JSON）</a></p></article>';
+  }
+
   function render() {
     const {status: job, selected: s, history, detail: d} = payload;
     const opened = [...root.querySelectorAll('details[open]')].map(n => n.id);
@@ -104,7 +147,7 @@
         <p>综合分由 30% 广度与 70% 接力构成。周期由接力分及其变化判断，连续两次反向变动均至少 5 分时标注拐点。所有阈值均为研究假设。</p></details></article>`;
     }
     root.innerHTML = (day ? '' : window.boardPanel(payload.board)) +
-      intraday(payload.intraday?.scqx) + html;
+      comparison(payload.comparison) + intraday(payload.intraday?.scqx) + html;
     opened.forEach(id => { const el = document.getElementById(id); if (el) el.open = true; });
   }
 

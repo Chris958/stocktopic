@@ -76,6 +76,7 @@ window.addEventListener('load', async () => {
     await tick();
     const heading = document.querySelector('#sentiment h3').textContent;
     if (document.querySelector('#sm-live')) throw Error('live data mixed into history');
+    if (document.getElementById('sm-compare')) throw Error('minute data in history');
     if (!heading.includes('2026-12-17')) throw Error('date switch');
     document.querySelector('#sm-ladder summary').click();
     const row = document.querySelector('#sm-ladder tbody td');
@@ -110,6 +111,10 @@ class SentimentBrowserTests(unittest.TestCase):
                    for s in reversed(history)]
         samples[0]["intraday"] = {"scqx": {"day": "20261221", "slot": "10:00", "up": 10,
                                               "down": 8, "state": "live", "limit_up": 0}}
+        pair = dict(day="20261221", slot="10:00", raw="<img src=x>", local=42, kind="label")
+        samples[0]["comparison"] = dict(state="tracking", days=1, window=20, latest=pair,
+                                        paired=1, observed=1, same=0, opposite=0, flat=0,
+                                        recent=[pair], daily=[], no_stamp=1, by_label=[])
         samples[0]["board"] = {"state": "live", "snapshot": {
             "day": "20261221", "slot": "10:00", "up": 1350, "down": 1030, "flat": 80,
             "accepted": 2460, "expected": 2500, "coverage": 98.4, "bounded": 2400,

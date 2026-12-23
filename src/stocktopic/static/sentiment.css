@@ -77,3 +77,11 @@
   .sm-facts > div { flex-wrap:wrap; gap:2px 6px }
   .sm-facts dd { font-size:14px }
 }
+
+#sm-compare .sm-cards dd {font-size:clamp(16px,1.65vw,22px);overflow-wrap:anywhere}
+#sm-compare .compare-bar {display:flex;overflow:hidden;height:8px;border-radius:4px}
+#sm-compare .compare-bar i {background:var(--blue)}
+#sm-compare .compare-bar i:nth-child(2) {background:var(--amber)}
+#sm-compare .compare-bar i:last-child {background:var(--separator)}
+#sm-compare a {color:var(--blue)}
+#sm-compare .sm-scroll {max-width:100%}

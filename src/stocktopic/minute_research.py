@@ -10,6 +10,8 @@ from .market_clock import MarketClock
 from .minute_clock import MAX_AGE
 from .radar import labels
 
+PULSE_MODEL = "breadth-50-30-20-v1"
+
 
 def pct(n, d):
     return round(100*n/d, 2) if d else None
@@ -48,7 +50,8 @@ def pulse(rows, stats, prior, old):
         score = round(0.5*up + 0.3*(100-failed) + 0.2*pct(bulls, bulls+bears), 1)
         if old.get("pulse") is not None:
             delta = round(score - old["pulse"], 1)
-    stats.update(motion=motion, advance_rate=up, median_pct=typical, failed_rate=failed,
+    stats.update(pulse_model=PULSE_MODEL, motion=motion, advance_rate=up,
+                 median_pct=typical, failed_rate=failed,
                  pulse=score, pulse_delta=delta)
 
 

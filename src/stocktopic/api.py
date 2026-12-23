@@ -31,6 +31,7 @@ from .dashboard_diagnostics import (
     DashboardTimingRoute,
 )
 from .feishu import redact_feishu_webhook
+from .mood_comparison import read_comparison
 from .radar_sync import read as read_radar
 from .radar_sync import run_radar
 from .sentiment_sync import read_overview, read_report, run_worker
@@ -218,12 +219,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def sentiment_overview():
         return await asyncio.to_thread(read_overview, service.database)
 
+    @app.get("/api/v1/sentiment/comparison")
+    async def comparison(days: int = Query(20, ge=1, le=60)):
+        return await asyncio.to_thread(
+            read_comparison, service.database, service.settings, days, detail=True
+        )
+
     @app.get("/api/v1/sentiment")
     async def sentiment(day: str | None = Query(None, pattern=r"^[0-9]{8}$")):
         report = await asyncio.to_thread(read_report, service.database, day)
         if not day:
             report["board"] = await asyncio.to_thread(read_board, service.database,
                                                       service.settings)
+            report["comparison"] = await asyncio.to_thread(
+                read_comparison, service.database, service.settings
+            )
             report["intraday"] = await asyncio.to_thread(
                 read_market, service.database, service.settings, service.clock.china_now()
             )

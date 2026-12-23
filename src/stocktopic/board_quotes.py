@@ -36,6 +36,16 @@ def open_cache(db, cfg=None):
     return con
 
 
+def trim_cache(con):
+    # The research history needs only the minute summary, never the large stock blob.
+    oldest = "(SELECT DISTINCT day FROM scans ORDER BY day DESC LIMIT 3)"
+    con.execute("DELETE FROM minute_pairs WHERE day NOT IN " + oldest)
+    con.execute("UPDATE scans SET payload=NULL WHERE payload IS NOT NULL AND day NOT IN "
+                + oldest)
+    con.execute("DELETE FROM scans WHERE day NOT IN "
+                "(SELECT DISTINCT day FROM scans ORDER BY day DESC LIMIT 60)")
+
+
 def active(now):
     return minute_slot(now) is not None
 
@@ -183,10 +193,8 @@ def tick(db, cfg, now=None):
         if not con.execute("INSERT OR IGNORE INTO scans VALUES(?,?,?,NULL)",
                            (day, slot, json.dumps(stats))).rowcount:
             return
-        con.execute("DELETE FROM minute_pairs WHERE day NOT IN "
-                    "(SELECT DISTINCT day FROM scans ORDER BY day DESC LIMIT 3)")
-        con.execute("DELETE FROM scans WHERE day NOT IN "
-                    "(SELECT DISTINCT day FROM scans ORDER BY day DESC LIMIT 3)")
+        if not prev:
+            trim_cache(con)
     payload = None
     try:
         if shutil.disk_usage(db.path.parent).free < 1024**3:
