@@ -187,49 +187,112 @@ jobs:
                       r["rank"] = i
               return result
 
-          def jx_rows(rows, metadata, title):
+          def jx_rows(rows, metadata, title, example):
               if not rows or not isinstance(rows[0], list):
                   return rows
               width = len(rows[0])
-              if not width or any(not isinstance(r, list) or len(r) != width for r in rows):
+              if not width or width > 128 or any(not isinstance(r, list) or len(r) != width for r in rows):
                   return rows
               labels = SCHEMAS["jxbk"]
+              wanted = {v for group in labels for v in group}
               def index_of(value):
-                  if isinstance(value, dict):
-                      for k in ("index", "idx", "column_index", "position", "path", "field", "raw"):
-                          if k in value:
-                              return index_of(value[k])
                   if type(value) is int:
                       return value
-                  if isinstance(value, str):
+                  if isinstance(value, str) and len(value) < 128:
                       if re.fullmatch(r"[0-9]{1,3}", value.strip()):
                           return int(value)
                       numbers = re.findall(r"\[\s*(\d{1,3})\s*\]", value)
                       if len(numbers) == 1:
                           return int(numbers[0])
                   return None
+
+              def record_index(item):
+                  for field in ("index", "idx", "column_index", "raw_index", "field_index", "position",
+                                "source_index", "path", "raw_path", "key", "field", "raw", "source", "offset"):
+                      n = index_of(item.get(field))
+                      if n is not None:
+                          return n
+
+              def label(item):
+                  values = item.values() if isinstance(item, dict) else item
+                  return next((v for v in values if isinstance(v, str) and v in wanted), None)
+
               choices = []
               if isinstance(metadata, dict):
-                  choices.append(("RAW_FIELDS", {k: index_of(v) for k, v in metadata.items()}))
-                  choices.append(("RAW_KEYS", {v: index_of(k) for k, v in metadata.items() if isinstance(v, str)}))
+                  fields = {}
+                  for k, v in metadata.items():
+                      if k in wanted:
+                          fields[k] = record_index(v) if isinstance(v, dict) else index_of(v)
+                      elif isinstance(v, str) and v in wanted:
+                          fields[v] = index_of(k)
+                  choices.append(("RAW_FIELDS", fields))
+
               for source, items in (("SOURCE_TITLE", title), ("FIELD_LIST", metadata)):
-                  if isinstance(items, list) and len(items) == width and all(isinstance(x, str) for x in items):
-                      choices.append((source, {v: i for i, v in enumerate(items) if items.count(v) == 1}))
+                  if isinstance(items, str) and len(items) < 2048:
+                      items = re.split(r"[,|，\t]", items)
+                  if not isinstance(items, list) or not items or len(items) > 128:
+                      continue
+                  headers, explicit = [], {}
+                  for item in items:
+                      if isinstance(item, str):
+                          headers.append(item.strip())
+                      elif isinstance(item, (dict, list)):
+                          name = label(item)
+                          headers.append(name)
+                          if name:
+                              if isinstance(item, dict):
+                                  explicit[name] = record_index(item)
+                              else:
+                                  ids = [index_of(x) for x in item if index_of(x) is not None]
+                                  if len(ids) == 1:
+                                      explicit[name] = ids[0]
+                      else:
+                          headers.append(None)
+                  if explicit:
+                      choices.append((source + "_INDEX", explicit))
+                  if len(headers) == width:
+                      choices.append((source, {v: i for i, v in enumerate(headers) if v in wanted and headers.count(v) == 1}))
+
+              # Read only literal field/index pairs, never execute or import the vendor's example.
+              if isinstance(example, str) and 0 < len(example) <= 64000:
+                  fields = {}
+                  for name in wanted:
+                      prefix = r"""["']""" + re.escape(name) + r"""["']\s*:\s*"""
+                      access = r"(?:\w+\(\s*)?\w+\s*(?:\[\s*|,\s*)(\d{1,3})(?:\s*\]|\s*\)|\s*,)"
+                      matches = set(re.findall(prefix + access, example))
+                      if len(matches) == 1:
+                          fields[name] = int(matches.pop())
+                  if fields:
+                      choices.append(("LITERAL_INDEX", fields))
+
+              verified = {}
               for source, fields in choices:
-                  indices = [next((fields[k] for k in group if fields.get(k) is not None), None) for group in labels]
+                  indices = tuple(next((fields[k] for k in group if fields.get(k) is not None), None) for group in labels)
                   if not all(type(i) is int and 0 <= i < width for i in indices) or len(set(indices)) != len(indices):
+                      status("jxbk/fields", source + "_INCOMPLETE", sum(i is not None for i in indices))
                       continue
                   if not all(re.fullmatch(r"[0-9]{6}", str(r[indices[0]])) and
                              isinstance(r[indices[1]], str) and r[indices[1]].strip() for r in rows):
+                      status("jxbk/fields", source + "_BAD_ID_OR_NAME")
                       continue
-                  named = [{group[0]: row[i] for group, i in zip(labels, indices)} for row in rows]
-                  for record in named:
-                      record["板块代码"] = str(record["板块代码"])
-                  status("jxbk/fields", source + "_MAPPED")
-                  return named
-              if isinstance(metadata, dict):
-                  status("jxbk/fields", "MAPPED_INDICES", sum(index_of(v) is not None for v in metadata.values()))
-              return rows
+                  verified.setdefault(indices, []).append(source)
+              if len(verified) != 1:
+                  status("jxbk/fields", "CONFLICT" if verified else "NO_VERIFIED_MAP")
+                  if isinstance(metadata, list) and metadata:
+                      item = metadata[0]
+                      status("jxbk/fields", "FIELD_RECORDS" if isinstance(item, dict) else "FIELD_ARRAY", len(metadata))
+                      if isinstance(item, dict):
+                          for k in ("index", "idx", "name", "raw", "source", "path", "raw_key", "field",
+                                    "column", "key", "value", "label", "raw_field", "position", "source_field"):
+                              if k in item:
+                                  status("jxbk/fields", "HAS_" + k)
+                  return rows
+              indices, sources = next(iter(verified.items()))
+              named = [{group[0]: row[i] for group, i in zip(labels, indices)} for row in rows]
+              for record in named:
+                  record["板块代码"] = str(record["板块代码"])
+              status("jxbk/fields", "_AND_".join(sources) + "_MAPPED")
+              return named
 
           def source_table(page, body, d):
               if isinstance(body, dict):
@@ -250,7 +313,7 @@ jobs:
               if page == "thsrdbk":
                   rows = ths_rows(rows)
               elif page == "jxbk":
-                  rows = jx_rows(rows, d.get("raw_fields"), body.get("Title") if isinstance(body, dict) else None)
+                  rows = jx_rows(rows, d.get("raw_fields"), body.get("Title") if isinstance(body, dict) else None, d.get("python_example"))
               return inspect_rows(page, rows, columns, True)
 
           def inspect_rows(page, rows, columns, source):
