@@ -1,0 +1,217 @@
+name: CCW sector integration
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/ccw-check.yml']
+
+permissions: {}
+concurrency:
+  group: ccw-sector-check
+  cancel-in-progress: false
+
+jobs:
+  sectors:
+    if: github.repository == 'Chris958/stocktopic' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: ccw-integration
+    steps:
+      # Keep this step self-contained. No checkout, third-party actions, or remote scripts.
+      - name: Check HTTPS and sector schemas (no response bodies)
+        shell: python
+        env:
+          CCW_API_KEY: ${{ secrets.CCW_API_KEY }}
+        run: |
+          import http.client
+          import json
+          import os
+          import re
+          import ssl
+          from urllib.parse import unquote, urlsplit
+
+          HOST = "api.codingchangeworld.com"
+          TLS = ssl.create_default_context()
+          KEY = os.environ.pop("CCW_API_KEY", "").strip()
+          LIMIT = 8_000_000
+          REPORT = []
+          SCHEMAS = {
+              "tck": [
+                  ("theme_id",), ("name",), ("heat",), ("limit_up_count",), ("updated_at",),
+              ],
+              "thsrdbk": [
+                  ("plate_code", "板块代码"), ("name", "热点板块"), ("rank", "排名"),
+                  ("change_percent", "涨幅"), ("limit_up_num", "涨停数量"),
+                  ("continuous_plate_num", "连板数量"), ("high", "高度"), ("days", "上榜天数"),
+              ],
+              "jxbk": [
+                  ("板块代码", "代码"), ("板块名称", "名称"), ("强度",),
+                  ("涨幅",), ("涨速",), ("成交额",), ("主力净额",),
+              ],
+          }
+
+          def status(page, result, count=None, fields=None):
+              # Only caller-defined labels, HTTP codes, counts and fixed schema keys.
+              line = f"{page} | {result}"
+              if count is not None:
+                  line += f" | rows={count}"
+              if fields:
+                  line += " | missing=" + ",".join(fields)
+              REPORT.append(line)
+              print(line, flush=True)
+
+          def get(host, path, *, gateway=False):
+              headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
+              if gateway:
+                  if host != HOST or path not in {f"/api/v1/page/{p}/?mode=realtime" for p in SCHEMAS}:
+                      return "BLOCKED", None
+                  headers["X-API-Key"] = KEY
+              conn = http.client.HTTPSConnection(host, timeout=12, context=TLS)
+              try:
+                  conn.request("GET", path, headers=headers)
+                  res = conn.getresponse()
+                  if res.status != 200:
+                      return f"HTTP_{res.status}", None
+                  raw = res.read(LIMIT + 1)
+                  if len(raw) > LIMIT:
+                      return "SIZE_LIMIT", None
+                  if KEY and KEY.encode() in raw:
+                      return "ECHO_BLOCKED", None
+                  return "OK", json.loads(raw)
+              except ssl.SSLCertVerificationError:
+                  return "CERTIFICATE_FAILED", None
+              except ssl.SSLError:
+                  return "TLS_FAILED", None
+              except TimeoutError:
+                  return "TIMEOUT", None
+              except (http.client.HTTPException, OSError):
+                  return "CONNECTION_FAILED", None
+              except Exception:
+                  return "BAD_JSON", None
+              finally:
+                  conn.close()
+
+          def rows_of(d):
+              if isinstance(d, list):
+                  return d, []
+              if not isinstance(d, dict):
+                  return [], []
+              tables = d.get("tables") or []
+              if isinstance(tables, dict):
+                  tables = list(tables.values())
+              for table in [d] + (tables if isinstance(tables, list) else []):
+                  if not isinstance(table, dict):
+                      continue
+                  rows = table.get("rows") or table.get("list")
+                  if isinstance(rows, list) and rows:
+                      return rows, table.get("columns") or d.get("columns") or []
+              return [], []
+
+          def inspect_rows(page, rows, columns, source):
+              label = page + ("/source" if source else "/gateway")
+              if not rows:
+                  status(label, "NO_BUSINESS_ROWS", 0)
+                  return False
+              if isinstance(rows[0], list):
+                  if not (isinstance(columns, list) and columns and all(isinstance(c, str) for c in columns)
+                          and len(set(columns)) == len(columns)
+                          and all(isinstance(r, list) and len(r) == len(columns) for r in rows)):
+                      status(label, "UNMAPPED_COLUMNS_" + str(len(rows[0])), len(rows))
+                      return False
+                  rows = [dict(zip(columns, r)) for r in rows]
+              if not all(isinstance(r, dict) for r in rows):
+                  status(label, "BAD_ROW_TYPE", len(rows))
+                  return False
+              required = SCHEMAS[page]
+              missing = [names[0] for names in required if any(not any(k in r for k in names) for r in rows)]
+              if missing:
+                  status(label, "SCHEMA_MISMATCH", len(rows), missing)
+                  return False
+              codes = [next(r[k] for k in required[0] if k in r) for r in rows]
+              if not all(isinstance(c, str) and c.strip() for c in codes) or len(set(codes)) != len(rows):
+                  status(label, "INVALID_OR_DUPLICATE_ID", len(rows))
+                  return False
+              status(label, "SCHEMA_OK", len(rows))
+              return True
+
+          def inspect_page(page):
+              code, response = get(HOST, f"/api/v1/page/{page}/?mode=realtime", gateway=True)
+              if code != "OK":
+                  status(page + "/gateway", code)
+                  return False, code not in ("HTTP_401", "HTTP_403", "HTTP_429", "ECHO_BLOCKED",
+                                             "TIMEOUT", "CONNECTION_FAILED", "TLS_FAILED", "CERTIFICATE_FAILED")
+              if not isinstance(response, dict) or response.get("status_msg") != "success":
+                  status(page, "PROVIDER_REJECTED")
+                  return False, False
+              d = response.get("data")
+              if not isinstance(d, dict) or d.get("mode", "realtime") != "realtime":
+                  status(page, "UNEXPECTED_RESPONSE")
+                  return False, True
+              if isinstance(d.get("page"), dict) and d["page"].get("key", page) != page:
+                  status(page, "WRONG_PAGE")
+                  return False, False
+              if d.get("stale") not in (None, False, 0, "false", "0"):
+                  status(page, "STALE")
+                  return False, True
+              rows, columns = rows_of(d)
+              if rows or page == "tck":
+                  return inspect_rows(page, rows, columns, False), True
+              status(page + "/gateway", "SOURCE_CONFIG" if d.get("source_url") else "NO_ROWS")
+              raw = d.get("source_url")
+              if not isinstance(raw, str) or d.get("method") != "GET":
+                  status(page + "/source", "NO_SUPPORTED_GET")
+                  return False, True
+              url = urlsplit(raw)
+              domain = r"(?:[a-z0-9-]+\.)*10jqka\.com\.cn" if page == "thsrdbk" else r"(?:[a-z0-9-]+\.)*(?:kaipanla|longhuvip)\.com"
+              if (url.scheme != "https" or not re.fullmatch(domain, url.hostname or "")
+                      or url.port not in (443, None) or url.username is not None or url.fragment
+                      or KEY in unquote(raw) or not url.path.startswith("/") or url.path.startswith("//")):
+                  status(page + "/source", "UNSUPPORTED_HTTPS_TARGET")
+                  return False, True
+              # Send no gateway credentials, cookies or downloaded headers to source hosts.
+              code, body = get(url.hostname, url.path + ("?" + url.query if url.query else ""))
+              if code != "OK":
+                  status(page + "/source", code)
+                  return False, True
+              inner = body.get("data", body) if isinstance(body, dict) else body
+              return inspect_rows(page, *rows_of(inner), True), True
+
+          def main():
+              conn = http.client.HTTPSConnection(HOST, timeout=12, context=TLS)
+              try:
+                  conn.connect()
+              except ssl.SSLCertVerificationError:
+                  status("gateway", "CERTIFICATE_FAILED")
+                  return 1
+              except ssl.SSLError:
+                  status("gateway", "TLS_FAILED")
+                  return 1
+              except Exception:
+                  status("gateway", "NETWORK_UNAVAILABLE")
+                  return 1
+              finally:
+                  conn.close()
+              status("gateway", "HTTPS_OK")
+              if not KEY:
+                  status("setup", "WAITING_FOR_ENVIRONMENT_SECRET")
+                  return 0
+              if not re.fullmatch(r"[!-~]{6,512}", KEY):
+                  status("setup", "INVALID_KEY_FORMAT")
+                  return 1
+              passed = 0
+              for page in SCHEMAS:
+                  ok, proceed = inspect_page(page)
+                  passed += int(ok)
+                  if not proceed:
+                      break
+              status("schemas", f"{passed}/{len(SCHEMAS)}")
+              return int(passed != len(SCHEMAS))
+
+          try:
+              result = main()
+          except Exception:
+              status("check", "UNEXPECTED_FORMAT")
+              result = 1
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("### CCW sector check\n\n" + "\n".join("- " + s for s in REPORT) + "\n")
+          raise SystemExit(result)
