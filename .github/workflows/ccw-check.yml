@@ -17,8 +17,64 @@ jobs:
     timeout-minutes: 3
     environment: ccw-integration
     steps:
+      # This step has no secret environment. Never send credentials over HTTP.
+      - name: Verify vendor transport without credentials
+        shell: python
+        run: |
+          import http.client
+          import os
+          import socket
+          import ssl
+
+          HOST = "api.codingchangeworld.com"
+
+          def check(tls):
+              if tls:
+                  conn = http.client.HTTPSConnection(HOST, timeout=12, context=ssl.create_default_context())
+              else:
+                  conn = http.client.HTTPConnection(HOST, timeout=12)
+              try:
+                  conn.connect()
+                  if tls:
+                      return "HTTPS_OK"
+                  # Only check the documented catalog anonymously. Ignore body and redirects.
+                  conn.request("GET", "/api/v1/pages/", headers={"Accept": "application/json"})
+                  return f"HTTP_{conn.getresponse().status}"
+              except socket.gaierror:
+                  return "DNS_FAILED"
+              except ssl.SSLCertVerificationError:
+                  return "CERTIFICATE_FAILED"
+              except ssl.SSLError:
+                  return "TLS_FAILED"
+              except (TimeoutError, socket.timeout):
+                  return "TIMEOUT"
+              except ConnectionRefusedError:
+                  return "CONNECTION_REFUSED"
+              except http.client.RemoteDisconnected:
+                  return "PEER_CLOSED"
+              except ConnectionResetError:
+                  return "CONNECTION_RESET"
+              except OSError as err:
+                  return f"OS_ERROR_{err.errno}"
+              except Exception:
+                  return "HTTP_PROTOCOL_ERROR"
+              finally:
+                  conn.close()
+
+          secure = check(True)
+          lines = ["gateway | HTTPS | " + secure]
+          if secure != "HTTPS_OK" and secure != "DNS_FAILED":
+              lines.append("gateway | anonymous catalog only | " + check(False))
+          if secure != "HTTPS_OK":
+              lines.append("setup | STOPPED_BEFORE_AUTH")
+          for line in lines:
+              print(line)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("### CCW transport\n\n" + "\n".join("- " + s for s in lines) + "\n")
+          raise SystemExit(int(secure != "HTTPS_OK"))
+
       # Keep this step self-contained. No checkout, third-party actions, or remote scripts.
-      - name: Check HTTPS and sector schemas (no response bodies)
+      - name: Check sector schemas using verified HTTPS (no response bodies)
         shell: python
         env:
           CCW_API_KEY: ${{ secrets.CCW_API_KEY }}
@@ -177,21 +233,6 @@ jobs:
               return inspect_rows(page, *rows_of(inner), True), True
 
           def main():
-              conn = http.client.HTTPSConnection(HOST, timeout=12, context=TLS)
-              try:
-                  conn.connect()
-              except ssl.SSLCertVerificationError:
-                  status("gateway", "CERTIFICATE_FAILED")
-                  return 1
-              except ssl.SSLError:
-                  status("gateway", "TLS_FAILED")
-                  return 1
-              except Exception:
-                  status("gateway", "NETWORK_UNAVAILABLE")
-                  return 1
-              finally:
-                  conn.close()
-              status("gateway", "HTTPS_OK")
               if not KEY:
                   status("setup", "WAITING_FOR_ENVIRONMENT_SECRET")
                   return 0
