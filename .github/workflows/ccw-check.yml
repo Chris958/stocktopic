@@ -108,7 +108,7 @@ jobs:
               REPORT.append(line)
               print(line, flush=True)
 
-          def get(host, path, *, gateway=False):
+          def get(host, path, *, gateway=False, user_agent=None):
               headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
               if gateway:
                   if host != HOST or path not in {f"/api/v1/page/{p}/?mode=realtime" for p in SCHEMAS}:
@@ -117,6 +117,9 @@ jobs:
                   conn = http.client.HTTPConnection(HOST, port=80, timeout=12)
               else:
                   # A gateway response is untrusted. Only non-credentialed HTTPS source calls.
+                  if (isinstance(user_agent, str) and re.fullmatch(r"[ -~]{1,256}", user_agent)
+                          and KEY not in unquote(user_agent) and "://" not in user_agent):
+                      headers["User-Agent"] = user_agent
                   conn = http.client.HTTPSConnection(host, timeout=12, context=TLS)
               try:
                   conn.request("GET", path, headers=headers)
@@ -158,6 +161,98 @@ jobs:
                       return rows, table.get("columns") or d.get("columns") or []
               return [], []
 
+          def ths_rows(rows):
+              # Preserve source ordering. Only infer an ordinal for the returned page.
+              if not rows or not all(isinstance(r, dict) for r in rows):
+                  return rows
+              keys = set.intersection(*(set(row) for row in rows))
+              aliases = {
+                  "plate_code": ("plate_code", "板块代码", "code", "block_code", "sector_code"),
+                  "change_percent": ("change_percent", "涨幅", "change_rate", "change_pct",
+                                     "change_ratio", "increase_rate", "rise_rate", "pct_chg", "change"),
+              }
+              result = [dict(row) for row in rows]
+              for target, options in aliases.items():
+                  key = next((k for k in options if k in keys), None)
+                  if key:
+                      status("thsrdbk/fields", target + "_FROM_" + key)
+                      for r in result:
+                          v = r[key]
+                          if target == "plate_code" and type(v) is int and 100000 <= v <= 999999:
+                              v = str(v)
+                          r[target] = v
+              if all(not any(k in r for k in ("rank", "排名")) for r in rows):
+                  status("thsrdbk/fields", "PAGE_ORDER_ONLY")
+                  for i, r in enumerate(result, 1):
+                      r["rank"] = i
+              return result
+
+          def jx_rows(rows, metadata, title):
+              if not rows or not isinstance(rows[0], list):
+                  return rows
+              width = len(rows[0])
+              if not width or any(not isinstance(r, list) or len(r) != width for r in rows):
+                  return rows
+              labels = SCHEMAS["jxbk"]
+              def index_of(value):
+                  if isinstance(value, dict):
+                      for k in ("index", "idx", "column_index", "position", "path", "field", "raw"):
+                          if k in value:
+                              return index_of(value[k])
+                  if type(value) is int:
+                      return value
+                  if isinstance(value, str):
+                      if re.fullmatch(r"[0-9]{1,3}", value.strip()):
+                          return int(value)
+                      numbers = re.findall(r"\[\s*(\d{1,3})\s*\]", value)
+                      if len(numbers) == 1:
+                          return int(numbers[0])
+                  return None
+              choices = []
+              if isinstance(metadata, dict):
+                  choices.append(("RAW_FIELDS", {k: index_of(v) for k, v in metadata.items()}))
+                  choices.append(("RAW_KEYS", {v: index_of(k) for k, v in metadata.items() if isinstance(v, str)}))
+              for source, items in (("SOURCE_TITLE", title), ("FIELD_LIST", metadata)):
+                  if isinstance(items, list) and len(items) == width and all(isinstance(x, str) for x in items):
+                      choices.append((source, {v: i for i, v in enumerate(items) if items.count(v) == 1}))
+              for source, fields in choices:
+                  indices = [next((fields[k] for k in group if fields.get(k) is not None), None) for group in labels]
+                  if not all(type(i) is int and 0 <= i < width for i in indices) or len(set(indices)) != len(indices):
+                      continue
+                  if not all(re.fullmatch(r"[0-9]{6}", str(r[indices[0]])) and
+                             isinstance(r[indices[1]], str) and r[indices[1]].strip() for r in rows):
+                      continue
+                  named = [{group[0]: row[i] for group, i in zip(labels, indices)} for row in rows]
+                  for record in named:
+                      record["板块代码"] = str(record["板块代码"])
+                  status("jxbk/fields", source + "_MAPPED")
+                  return named
+              if isinstance(metadata, dict):
+                  status("jxbk/fields", "MAPPED_INDICES", sum(index_of(v) is not None for v in metadata.values()))
+              return rows
+
+          def source_table(page, body, d):
+              if isinstance(body, dict):
+                  # A root list takes precedence over nested auxiliary data.
+                  rows, columns = rows_of(body)
+                  if not rows:
+                      rows, columns = rows_of(body.get("data"))
+                  if not rows:
+                      known = ("list", "data", "rows", "result", "List", "Data", "errcode",
+                               "status_code", "code", "msg", "Count", "Title", "Day", "error")
+                      for key in known:
+                          if key in body:
+                              status(page + "/shape", "HAS_" + key)
+                      if "errcode" in body:
+                          status(page + "/shape", "ERRCODE_ZERO" if body["errcode"] in (0, "0") else "ERRCODE_NOT_ZERO")
+              else:
+                  rows, columns = rows_of(body)
+              if page == "thsrdbk":
+                  rows = ths_rows(rows)
+              elif page == "jxbk":
+                  rows = jx_rows(rows, d.get("raw_fields"), body.get("Title") if isinstance(body, dict) else None)
+              return inspect_rows(page, rows, columns, True)
+
           def inspect_rows(page, rows, columns, source):
               label = page + ("/source" if source else "/gateway")
               if not rows:
@@ -181,6 +276,9 @@ jobs:
               codes = [next(r[k] for k in required[0] if k in r) for r in rows]
               if not all(isinstance(c, str) and c.strip() for c in codes) or len(set(codes)) != len(rows):
                   status(label, "INVALID_OR_DUPLICATE_ID", len(rows))
+                  return False
+              if page == "thsrdbk" and not all(re.fullmatch(r"\d{6}", c) for c in codes):
+                  status(label, "INVALID_PLATE_CODE", len(rows))
                   return False
               status(label, "SCHEMA_OK", len(rows))
               return True
@@ -220,13 +318,14 @@ jobs:
                       or any(c in raw for c in ("\r", "\n", "\t", "\\"))):
                   status(page + "/source", "UNSUPPORTED_HTTPS_TARGET")
                   return False, True
-              # Send no gateway credentials, cookies or downloaded headers to source hosts.
-              code, body = get(url.hostname, url.path + ("?" + url.query if url.query else ""))
+              # Only the documented User-Agent on the selected list. No cookies or authorization.
+              hints = d.get("headers")
+              ua = hints.get("User-Agent") if page == "jxbk" and isinstance(hints, dict) else None
+              code, body = get(url.hostname, url.path + ("?" + url.query if url.query else ""), user_agent=ua)
               if code != "OK":
                   status(page + "/source", code)
                   return False, True
-              inner = body.get("data", body) if isinstance(body, dict) else body
-              return inspect_rows(page, *rows_of(inner), True), True
+              return source_table(page, body, d), True
 
           def main():
               if not KEY:
