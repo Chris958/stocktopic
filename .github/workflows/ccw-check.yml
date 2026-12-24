@@ -61,28 +61,18 @@ jobs:
               out.write("### CCW HTTP transport\n\n" + "\n".join("- " + s for s in lines) + "\n")
           raise SystemExit(int(not ok))
 
-      # Owner-initiated dispatch or rerun only. Never send credentials on the initial push.
-      # X-API-Key is plaintext in transit. No redirects, checkout, remote scripts or artifacts.
-      - name: Check CCW sector schemas over plaintext HTTP
+      - name: Prepare the embedded sector parser (no credentials)
         if: >-
           github.triggering_actor == github.repository_owner &&
           (github.event_name == 'workflow_dispatch' || github.run_attempt != '1')
-        shell: python
-        env:
-          CCW_API_KEY: ${{ secrets.CCW_API_KEY }}
+        shell: bash
         run: |
-          import http.client
-          import json
-          import os
+          set -eu
+          cat > "$RUNNER_TEMP/ccw_fields.py" <<'PYFIELDS'
           import re
-          import ssl
-          from urllib.parse import unquote, urlsplit
+          def status(*args, **kwargs):
+              report(*args, **kwargs)
 
-          HOST = "api.codingchangeworld.com"
-          TLS = ssl.create_default_context()
-          KEY = os.environ.pop("CCW_API_KEY", "").strip()
-          LIMIT = 8_000_000
-          REPORT = []
           SCHEMAS = {
               "tck": [
                   ("theme_id",), ("name",), ("heat",), ("limit_up_count",), ("updated_at",),
@@ -98,52 +88,140 @@ jobs:
               ],
           }
 
-          def status(page, result, count=None, fields=None):
-              # Only caller-defined labels, HTTP codes, counts and fixed schema keys.
-              line = f"{page} | {result}"
-              if count is not None:
-                  line += f" | rows={count}"
-              if fields:
-                  line += " | missing=" + ",".join(fields)
-              REPORT.append(line)
-              print(line, flush=True)
+          SCHEMAS.update({
+              "thsrdbkgg": [("code", "代码", "stock_code"), ("name", "名称", "stock_name"),
+                            ("price", "现价"), ("change_percent", "change", "涨幅"),
+                            ("high", "几天几板"), ("first_limit_up_timestamp", "first_limit_up_time", "首封"),
+                            ("last_limit_up_timestamp", "last_limit_up_time", "终封"),
+                            ("reason_type", "涨停原因"), ("reason_info", "涨停解析")],
+              "jxbkfs": [("板块代码",), ("时间",), ("板块名称",), ("价格",), ("涨幅",), ("成交量",), ("分钟成交额",)],
+              "bkzts": [("plate_code", "板块代码"), ("limit_up_count", "涨停数"), ("source_date", "源数据日期")],
+              "jxgg": [(k,) for k in ("代码", "名称", "涨幅", "连板", "价格", "主力净额", "成交额", "收盘封单", "最大封单")],
+              "tckxf": [(k,) for k in ("code", "name", "subtheme", "heat", "description")],
+          })
+          PARENTS = {"thsrdbkgg": "thsrdbk", "jxbkfs": "jxbk", "bkzts": "jxbk", "jxgg": "jxbk", "tckxf": "tck"}
+          IDS, DATES, TABLES = {}, {}, {}
 
-          def get(host, path, *, gateway=False, user_agent=None):
-              headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
-              if gateway:
-                  if host != HOST or path not in {f"/api/v1/page/{p}/?mode=realtime" for p in SCHEMAS}:
-                      return "BLOCKED", None
-                  headers["X-API-Key"] = KEY
-                  conn = http.client.HTTPConnection(HOST, port=80, timeout=12)
+          def route(page):
+              url = f"/api/v1/page/{page}/?mode=realtime"
+              if page in PARENTS:
+                  ident = IDS.get(PARENTS[page], "")
+                  param = "theme_id" if page == "tckxf" else "plate_code"
+                  if not re.fullmatch(r"[0-9]{1,12}" if param == "theme_id" else r"[0-9]{6}", ident):
+                      return None
+                  url += f"&{param}={ident}"
+              return url
+
+          def date_key(v):
+              s = str(v or "").strip().replace("-", "").replace("/", "")[:8]
+              return s if re.fullmatch(r"20[0-9]{6}", s) else ""
+
+          def describe(page, obj, metadata):
+              allowed = ("data Data result Result list List Info info item items Stocks stocks stock_list StockList "
+                         "stockList Stock StockID StockName ID Name Code code name Days Day Date day date Count "
+                         "ZTCount ZTNum ZtNum ZTNumList limit_up_num limit_up_count subject title Title status_code "
+                         "errcode msg status hot heat reason reason_type reason_info first_limit_up_time last_limit_up_time "
+                         "first_limit_up_timestamp last_limit_up_timestamp first_limit_up last_limit_up change change_tag "
+                         "plate_code high price type subtheme sub_list content description group concepts theme_id "
+                         "name key path raw raw_key index field source parent children value label").split()
+              for tag, value in (("ROOT",obj),("DATA",obj.get("data") if isinstance(obj,dict) else None),
+                                 ("META",metadata)):
+                  if isinstance(value, list) and value:
+                      value = value[0]
+                  if isinstance(value,dict):
+                      status(page + "/shape",tag + "_" + "_".join(k for k in allowed if k in value)[:125])
+
+          def raw_specs(d):
+              specs = d.get("raw_fields")
+              if not isinstance(specs,list):
+                  return specs if isinstance(specs,dict) else {}
+              return {v.get("name", v.get("label",v.get("field"))): v for v in specs if isinstance(v,dict)
+                      and isinstance(v.get("name", v.get("label",v.get("field"))),str)}
+
+          def raw_keys(d, names):
+              specs = raw_specs(d)
+              keys = list(names)
+              for name in names:
+                  hints = specs.get(name, {})
+                  values = [hints] if isinstance(hints, str) else [hints.get(k) for k in (
+                      "raw","key","field","path","source","raw_key","raw_field","source_field","raw_path"
+                  )] if isinstance(hints,dict) else []
+                  for val in values:
+                      if isinstance(val,str) and len(val)<150:
+                          key = re.split(r"[./]",val)[-1]
+                          if re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*",key):
+                              keys.append(key)
+              return keys
+
+          def pick(obj, keys):
+              return next((obj[k] for k in keys if k in obj), None)
+
+          def singleton(body,d):
+              if not isinstance(body,dict):
+                  return []
+              data = body.get("data")
+              obj = {**body, **data} if isinstance(data,dict) else body
+              qty = pick(obj,raw_keys(d,("limit_up_count","涨停数","limit_up_num","ZTCount","ZTNum","ZtNum","zt_num","ZtCount")))
+              day = pick(obj,raw_keys(d,("source_date","源数据日期","Day","day","date","Date")))
+              if not re.fullmatch(r"[0-9]{1,6}", str(qty)) or not date_key(day):
+                  return []
+              return [dict(plate_code=str(pick(obj,("plate_code","板块代码")) or IDS["jxbk"]),
+                           limit_up_count=int(qty),source_date=date_key(day))]
+
+          def subthemes(body,d):
+              fields = {
+                  "code":("code","stock_code","StockID","StockCode","Code","股票代码","代码"),
+                  "name":("name","stock_name","StockName","Name","股票名称","名称"),
+                  "subtheme":("subtheme","sub_theme","sub_name","theme_name","题材细分","细分题材"),
+                  "heat":("heat","hot","popularity","Heat","人气","个股人气"),
+                  "description":("description","desc","intro","company_info","公司介绍","个股介绍"),
+              }
+              keys = {k:raw_keys(d,v) for k,v in fields.items()}
+              result = []
+              def walk(item, parent, depth):
+                  if depth>7 or len(result)>5000:
+                      return
+                  if isinstance(item,list):
+                      for sub in item:
+                          walk(sub,parent,depth+1)
+                  elif isinstance(item,dict):
+                      code = pick(item, keys["code"])
+                      if re.fullmatch(r"[0-9]{6}",str(code)) and pick(item,keys["name"]):
+                          row = {k:pick(item,v) for k,v in keys.items() if any(x in item for x in v)}
+                          if parent and not row.get("subtheme"):
+                              row["subtheme"]=parent
+                          result.append(row)
+                          return
+                      current = pick(item,keys["subtheme"]+["name","title","Name","Title","subject"]) or parent
+                      for sub in item.values():
+                          if isinstance(sub,(dict,list)):
+                              walk(sub,current,depth+1)
+              walk(body,None,0)
+              return result
+
+          def verify_child(page, rows, label):
+              parent = PARENTS[page]
+              if DATES.get(page) and DATES.get(parent) and DATES[page] != DATES[parent]:
+                  status(label,"DAY_MISMATCH")
+                  return False
+              if page in ("jxbkfs","bkzts") and any(r[SCHEMAS[page][0][0]] != IDS[parent] for r in rows):
+                  status(label,"PARENT_MISMATCH")
+                  return False
+              if page == "jxbkfs":
+                  times = [r["时间"] for r in rows]
+                  if not all(isinstance(t,str) and re.fullmatch(r"[0-2]\d:[0-5]\d(:[0-5]\d)?",t) for t in times) or times != sorted(set(times)):
+                      status(label,"MINUTE_ORDER_INVALID")
+                      return False
+              elif page == "bkzts":
+                  day = date_key(rows[0]["source_date"])
+                  if not day or day != DATES.get(parent) or not re.fullmatch(r"\d+",str(rows[0]["limit_up_count"])):
+                      status(label,"INVALID_COUNT_OR_DATE")
+                      return False
               else:
-                  # A gateway response is untrusted. Only non-credentialed HTTPS source calls.
-                  if (isinstance(user_agent, str) and re.fullmatch(r"[ -~]{1,256}", user_agent)
-                          and KEY not in unquote(user_agent) and "://" not in user_agent):
-                      headers["User-Agent"] = user_agent
-                  conn = http.client.HTTPSConnection(host, timeout=12, context=TLS)
-              try:
-                  conn.request("GET", path, headers=headers)
-                  res = conn.getresponse()
-                  if res.status != 200:
-                      return f"HTTP_{res.status}", None
-                  raw = res.read(LIMIT + 1)
-                  if len(raw) > LIMIT:
-                      return "SIZE_LIMIT", None
-                  if KEY and KEY.encode() in raw:
-                      return "ECHO_BLOCKED", None
-                  return "OK", json.loads(raw)
-              except ssl.SSLCertVerificationError:
-                  return "CERTIFICATE_FAILED", None
-              except ssl.SSLError:
-                  return "TLS_FAILED", None
-              except TimeoutError:
-                  return "TIMEOUT", None
-              except (http.client.HTTPException, OSError):
-                  return "CONNECTION_FAILED", None
-              except Exception:
-                  return "BAD_JSON", None
-              finally:
-                  conn.close()
+                  if not all(isinstance(r[SCHEMAS[page][0][0]],str) and re.fullmatch(r"[0-9]{6}",r[SCHEMAS[page][0][0]]) for r in rows):
+                      status(label,"INVALID_STOCK_CODE")
+                      return False
+              return True
 
           def rows_of(d):
               if isinstance(d, list):
@@ -187,13 +265,13 @@ jobs:
                       r["rank"] = i
               return result
 
-          def jx_rows(rows, metadata, title, example):
+          def jx_rows(rows, metadata, title, example, page="jxbk"):
               if not rows or not isinstance(rows[0], list):
                   return rows
               width = len(rows[0])
               if not width or width > 128 or any(not isinstance(r, list) or len(r) != width for r in rows):
                   return rows
-              labels = SCHEMAS["jxbk"]
+              labels = SCHEMAS[page]
               wanted = {v for group in labels for v in group}
               def index_of(value):
                   if type(value) is int:
@@ -269,29 +347,29 @@ jobs:
               for source, fields in choices:
                   indices = tuple(next((fields[k] for k in group if fields.get(k) is not None), None) for group in labels)
                   if not all(type(i) is int and 0 <= i < width for i in indices) or len(set(indices)) != len(indices):
-                      status("jxbk/fields", source + "_INCOMPLETE", sum(i is not None for i in indices))
+                      status(page+"/fields", source + "_INCOMPLETE", sum(i is not None for i in indices))
                       continue
                   if not all(re.fullmatch(r"[0-9]{6}", str(r[indices[0]])) and
                              isinstance(r[indices[1]], str) and r[indices[1]].strip() for r in rows):
-                      status("jxbk/fields", source + "_BAD_ID_OR_NAME")
+                      status(page+"/fields", source + "_BAD_ID_OR_NAME")
                       continue
                   verified.setdefault(indices, []).append(source)
               if len(verified) != 1:
-                  status("jxbk/fields", "CONFLICT" if verified else "NO_VERIFIED_MAP")
+                  status(page+"/fields", "CONFLICT" if verified else "NO_VERIFIED_MAP")
                   if isinstance(metadata, list) and metadata:
                       item = metadata[0]
-                      status("jxbk/fields", "FIELD_RECORDS" if isinstance(item, dict) else "FIELD_ARRAY", len(metadata))
+                      status(page+"/fields", "FIELD_RECORDS" if isinstance(item, dict) else "FIELD_ARRAY", len(metadata))
                       if isinstance(item, dict):
                           for k in ("index", "idx", "name", "raw", "source", "path", "raw_key", "field",
                                     "column", "key", "value", "label", "raw_field", "position", "source_field"):
                               if k in item:
-                                  status("jxbk/fields", "HAS_" + k)
+                                  status(page+"/fields", "HAS_" + k)
                   return rows
               indices, sources = next(iter(verified.items()))
               named = [{group[0]: row[i] for group, i in zip(labels, indices)} for row in rows]
               for record in named:
-                  record["板块代码"] = str(record["板块代码"])
-              status("jxbk/fields", "_AND_".join(sources) + "_MAPPED")
+                  record[labels[0][0]] = str(record[labels[0][0]])
+              status(page+"/fields", "_AND_".join(sources) + "_MAPPED")
               return named
 
           def source_table(page, body, d):
@@ -310,11 +388,22 @@ jobs:
                           status(page + "/shape", "ERRCODE_ZERO" if body["errcode"] in (0, "0") else "ERRCODE_NOT_ZERO")
               else:
                   rows, columns = rows_of(body)
+              if page == "bkzts":
+                  rows = singleton(body,d)
+              if page == "tckxf":
+                  mapped = subthemes(body,d)
+                  if mapped:
+                      rows = mapped
               if page == "thsrdbk":
                   rows = ths_rows(rows)
-              elif page == "jxbk":
-                  rows = jx_rows(rows, d.get("raw_fields"), body.get("Title") if isinstance(body, dict) else None, d.get("python_example"))
-              return inspect_rows(page, rows, columns, True)
+              elif page in ("jxbk","jxgg"):
+                  rows = jx_rows(rows, d.get("raw_fields"), body.get("Title") if isinstance(body, dict) else None, d.get("python_example"),page)
+              passed = inspect_rows(page, rows, columns, True)
+              if not passed:
+                  describe(page, body, d.get("raw_fields"))
+                  if rows:
+                      describe(page, rows, None)
+              return passed
 
           def inspect_rows(page, rows, columns, source):
               label = page + ("/source" if source else "/gateway")
@@ -336,6 +425,13 @@ jobs:
               if missing:
                   status(label, "SCHEMA_MISMATCH", len(rows), missing)
                   return False
+              if page in PARENTS:
+                  rows = [{group[0]: pick(r,group) for group in required} for r in rows]
+                  if not verify_child(page, rows, label):
+                      return False
+                  TABLES[page] = rows
+                  status(label, "SCHEMA_OK",len(rows))
+                  return True
               codes = [next(r[k] for k in required[0] if k in r) for r in rows]
               if not all(isinstance(c, str) and c.strip() for c in codes) or len(set(codes)) != len(rows):
                   status(label, "INVALID_OR_DUPLICATE_ID", len(rows))
@@ -343,11 +439,94 @@ jobs:
               if page == "thsrdbk" and not all(re.fullmatch(r"\d{6}", c) for c in codes):
                   status(label, "INVALID_PLATE_CODE", len(rows))
                   return False
+              IDS[page] = codes[0]
+              TABLES[page] = rows
               status(label, "SCHEMA_OK", len(rows))
               return True
 
+          PYFIELDS
+
+      # Owner-initiated dispatch or rerun only. Never send credentials on the initial push.
+      # X-API-Key is plaintext in transit. No redirects, checkout, remote scripts or artifacts.
+      - name: Check CCW sector schemas over plaintext HTTP
+        if: >-
+          github.triggering_actor == github.repository_owner &&
+          (github.event_name == 'workflow_dispatch' || github.run_attempt != '1')
+        shell: python
+        env:
+          CCW_API_KEY: ${{ secrets.CCW_API_KEY }}
+        run: |
+          import http.client
+          import json
+          import os
+          import re
+          import ssl
+          from urllib.parse import unquote, urlsplit
+
+          HOST = "api.codingchangeworld.com"
+          TLS = ssl.create_default_context()
+          KEY = os.environ.pop("CCW_API_KEY", "").strip()
+          LIMIT = 8_000_000
+          REPORT = []
+          def status(page, result, count=None, fields=None):
+              # Only caller-defined labels, HTTP codes, counts and fixed schema keys.
+              line = f"{page} | {result}"
+              if count is not None:
+                  line += f" | rows={count}"
+              if fields:
+                  line += " | missing=" + ",".join(fields)
+              REPORT.append(line)
+              print(line, flush=True)
+
+          def get(host, path, *, gateway=False, user_agent=None):
+              headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
+              if gateway:
+                  if host != HOST or not path or path not in {route(p) for p in SCHEMAS}:
+                      return "BLOCKED", None
+                  headers["X-API-Key"] = KEY
+                  conn = http.client.HTTPConnection(HOST, port=80, timeout=12)
+              else:
+                  # A gateway response is untrusted. Only non-credentialed HTTPS source calls.
+                  if (isinstance(user_agent, str) and re.fullmatch(r"[ -~]{1,256}", user_agent)
+                          and KEY not in unquote(user_agent) and "://" not in user_agent):
+                      headers["User-Agent"] = user_agent
+                  conn = http.client.HTTPSConnection(host, timeout=12, context=TLS)
+              try:
+                  conn.request("GET", path, headers=headers)
+                  res = conn.getresponse()
+                  if res.status != 200:
+                      return f"HTTP_{res.status}", None
+                  raw = res.read(LIMIT + 1)
+                  if len(raw) > LIMIT:
+                      return "SIZE_LIMIT", None
+                  if KEY and KEY.encode() in raw:
+                      return "ECHO_BLOCKED", None
+                  return "OK", json.loads(raw)
+              except ssl.SSLCertVerificationError:
+                  return "CERTIFICATE_FAILED", None
+              except ssl.SSLError:
+                  return "TLS_FAILED", None
+              except TimeoutError:
+                  return "TIMEOUT", None
+              except (http.client.HTTPException, OSError):
+                  return "CONNECTION_FAILED", None
+              except Exception:
+                  return "BAD_JSON", None
+              finally:
+                  conn.close()
+
+          import sys
+          sys.path.insert(0, os.environ["RUNNER_TEMP"])
+          import ccw_fields
+          from ccw_fields import SCHEMAS, IDS, DATES, TABLES, date_key, route, rows_of, inspect_rows, source_table
+          ccw_fields.report = status
+
           def inspect_page(page):
-              code, response = get(HOST, f"/api/v1/page/{page}/?mode=realtime", gateway=True)
+              path = route(page)
+              if not path:
+                  status(page,"NO_VALID_PARENT")
+                  return False, True
+              code, response = get(HOST, path, gateway=True)
               if code != "OK":
                   status(page + "/gateway", code)
                   # Stop rather than repeatedly send the key after a transport failure.
@@ -365,8 +544,9 @@ jobs:
               if d.get("stale") not in (None, False, 0, "false", "0"):
                   status(page, "STALE")
                   return False, True
+              DATES[page] = date_key(d.get("source_date") or d.get("date"))
               rows, columns = rows_of(d)
-              if rows or page == "tck":
+              if rows or page in ("tck","jxbkfs"):
                   return inspect_rows(page, rows, columns, False), True
               status(page + "/gateway", "SOURCE_CONFIG" if d.get("source_url") else "NO_ROWS")
               raw = d.get("source_url")
@@ -374,7 +554,9 @@ jobs:
                   status(page + "/source", "NO_SUPPORTED_GET")
                   return False, True
               url = urlsplit(raw)
-              domain = r"(?:[a-z0-9-]+\.)*10jqka\.com\.cn" if page == "thsrdbk" else r"(?:[a-z0-9-]+\.)*(?:kaipanla|longhuvip)\.com"
+              domain = r"(?:[a-z0-9-]+\.)*10jqka\.com\.cn" if page in ("thsrdbk","thsrdbkgg") else r"(?:[a-z0-9-]+\.)*(?:kaipanla|longhuvip)\.com"
+              if page == "tckxf":
+                  domain = r"(?:[a-z0-9-]+\.)*(?:kaipanla\.com|longhuvip\.com|10jqka\.com\.cn|jiuyangongshe\.com|iwencai\.com)"
               if (url.scheme != "https" or not re.fullmatch(domain, url.hostname or "")
                       or url.port not in (443, None) or url.username is not None or url.fragment
                       or KEY in unquote(raw) or not url.path.startswith("/") or url.path.startswith("//")
@@ -383,7 +565,7 @@ jobs:
                   return False, True
               # Only the documented User-Agent on the selected list. No cookies or authorization.
               hints = d.get("headers")
-              ua = hints.get("User-Agent") if page == "jxbk" and isinstance(hints, dict) else None
+              ua = hints.get("User-Agent") if page in ("jxbk","jxgg","bkzts","tckxf") and isinstance(hints, dict) else None
               code, body = get(url.hostname, url.path + ("?" + url.query if url.query else ""), user_agent=ua)
               if code != "OK":
                   status(page + "/source", code)
@@ -397,9 +579,16 @@ jobs:
               if not re.fullmatch(r"[!-~]{6,512}", KEY):
                   status("setup", "INVALID_KEY_FORMAT")
                   return 1
+              IDS.clear()
+              TABLES.clear()
+              DATES.clear()
               passed = 0
               for page in SCHEMAS:
-                  ok, proceed = inspect_page(page)
+                  try:
+                      ok, proceed = inspect_page(page)
+                  except Exception:
+                      status(page, "UNEXPECTED_FORMAT")
+                      ok, proceed = False, True
                   passed += int(ok)
                   if not proceed:
                       break
