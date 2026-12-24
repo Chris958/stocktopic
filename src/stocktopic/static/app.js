@@ -23,7 +23,7 @@ const state = {
 
 const views = {
   sentiment: {
-    kicker: '沪深主板 · 收盘复盘',
+    kicker: '盘中概览 · 主板收盘复盘',
     title: '市场情绪',
     description: '按交易日查看市场广度和连板接力。上海时间 16:10 后尝试更新，分数为历史分位，不代表胜率。'
   },
@@ -78,6 +78,7 @@ async function api(path, options = {}) {
 function showLogin(message = '') {
   state.authenticated = false;
   window.clearLeaderPanel?.();
+  window.clearRadar?.();
   window.clearSentiment?.();
   themeDetailCache.clear();
   state.data = null;
@@ -160,6 +161,7 @@ function setView(view) {
     if (state.authenticated) window.refreshSentiment?.();
   } else {
     if (view === 'candidates' && state.authenticated) window.refreshSentimentOverview?.();
+  if (state.view === 'candidates' && state.authenticated) window.refreshRadar?.();
     renderActiveView();
   }
   updateSectionCount();
@@ -217,6 +219,7 @@ document.addEventListener('keydown', event => {
 
 function load(manual = false) {
   if (state.view === 'candidates' && state.authenticated) window.refreshSentimentOverview?.(manual);
+  if (state.view === 'candidates' && state.authenticated) window.refreshRadar?.();
   if (state.view === 'sentiment' && state.authenticated) window.refreshSentiment?.();
   if (state.authenticated) window.refreshLeaderPanel?.();
   if (dashboardLoadInFlight) return dashboardLoadInFlight;
@@ -287,8 +290,8 @@ function renderPanels() {
       : marketReason(market.reason);
   const closeOnly = market.reason === 'rt_k_disabled_by_configuration';
   if (closeOnly) {
-    marketNode.querySelector('strong').textContent = '盘后模式';
-    marketNode.querySelector('small').textContent = '实时行情已关闭 · 进入市场情绪查看收盘日';
+    marketNode.querySelector('strong').textContent = '主板全量行情 · 盘后模式';
+    marketNode.querySelector('small').textContent = 'rt_k 已关闭 · 涨停雷达独立更新';
   }
   $('#universeCount').textContent = health.universe_count?.toLocaleString() || '—';
   $('#lastRun').textContent = closeOnly ? '已关闭' : formatTime(health.latest_quote_run?.started_at);
@@ -1146,4 +1149,16 @@ async function restoreSession() {
 
 if (location.pathname === '/sentiment') setView('sentiment');
 restoreSession();
-setInterval(() => { if (state.authenticated && document.visibilityState === 'visible') load(); }, 60_000);
+// Refresh near the end of the minute, after the independent page scans normally finish.
+function refreshOnMinute() {
+  const now = Date.now();
+  const delay = (50000 - now % 60000 + 60000) % 60000 || 60000;
+  setTimeout(() => {
+    if (state.authenticated && document.visibilityState === 'visible') load();
+    refreshOnMinute();
+  }, delay);
+}
+refreshOnMinute();
+document.addEventListener('visibilitychange', () => {
+  if (state.authenticated && document.visibilityState === 'visible') load();
+});

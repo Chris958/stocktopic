@@ -427,3 +427,20 @@ CREATE TABLE IF NOT EXISTS sentiment_reports (
     stats TEXT NOT NULL,
     detail TEXT NOT NULL
 );
+
+-- Independent of formal themes, close sentiment and notification history.
+CREATE TABLE IF NOT EXISTS radar_snapshots (
+    day TEXT NOT NULL, slot TEXT NOT NULL, payload TEXT NOT NULL,
+    PRIMARY KEY(day, slot)
+);
+CREATE TABLE IF NOT EXISTS ccw_usage (
+    day TEXT PRIMARY KEY, calls INTEGER NOT NULL, blocked INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS ccw_pauses (
+    scope TEXT PRIMARY KEY, resume_at INTEGER NOT NULL, reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ccw_observations (
+    day TEXT NOT NULL, slot TEXT NOT NULL, page TEXT NOT NULL, payload TEXT NOT NULL,
+    PRIMARY KEY(day, slot, page)
+);

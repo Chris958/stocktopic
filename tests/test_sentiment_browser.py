@@ -17,6 +17,21 @@ SCRIPT = """
 <script>
 const samples = __SAMPLES__;
 window.fetch = async url => {
+  if (url.endsWith('/radar')) {
+    const members = ['600001.SH','600002.SH'].map(code => ({
+      name:'<img src=x>', code, sources:['clszt'], height:2, verified:true, evidence:'涨停原因'
+    }));
+    return {ok:true, json:async () => ({state:'stale', ccw_active:true, calls:5,
+      requests_per_second:9,
+      transport:'http',market:{tck:{day:'20261221',slot:'10:00',state:'live',
+        items:[{name:'示例题材',heat:0,limit_up:0,time:'10:00:00'}]}},
+      heat:{day:'20261221', time:'10:00:00', groups:[
+        {name:'人形机器人',count:2,stocks:[{rank:3,name:'示例'}]}]},
+      job:{ok:false, sources:{clszt:'stale'}}, snapshot:{
+        day:'20261221', slot:'10:05', pool_size:2,
+        themes:[{name:'机器人', phase:'早期观察', direct:2, count:2, members}]
+      }})};
+  }
   if (url.endsWith('/sentiment/overview')) {
     return {ok:true, json:async () => ({selected:samples[0].selected,
       status:{latest:'20261221', complete:false}, trend:samples[0].history})};
@@ -31,6 +46,17 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 50));
 window.addEventListener('load', async () => {
   try {
     await tick();
+    const radar = document.getElementById('marketRadar');
+    if (!radar.offsetWidth || !radar.textContent.includes('最近采集失败') ||
+        !radar.textContent.includes('每秒最多 9 次，无每日上限') ||
+        radar.querySelector('img')) throw Error('radar state or escaping');
+    radar.querySelector('summary').click();
+    if (!radar.querySelector('li').offsetWidth) throw Error('radar expansion');
+    radar.querySelector('[data-theme="__vendor"] summary').click();
+    if (!radar.textContent.includes('热度 0') || !radar.textContent.includes('HTTP 明文'))
+      throw Error('source data');
+    radar.querySelector('[data-theme="__heat"] summary').click();
+    if (!radar.textContent.includes('#3 示例')) throw Error('heat feed');
     const panel = document.getElementById('sentimentOverview');
     if (!panel.offsetWidth || !panel.textContent.includes('2026-12-18 收盘')
         || !panel.textContent.includes('2026-12-21 数据待补')
@@ -39,12 +65,18 @@ window.addEventListener('load', async () => {
     panel.querySelector('a').click();
     if (panel.offsetWidth) throw Error('duplicate summary');
     await tick();
+    if (!document.querySelector('#sentiment .board-panel')?.textContent.includes('98.4%'))
+      throw Error('board snapshot missing');
+    if (!document.querySelector('#sm-live')?.textContent.includes('非 ST 涨停'))
+      throw Error('intraday');
     const select = document.querySelector('#sm-day');
     if (select.options.length !== 3) throw Error('missing dates');
     select.selectedIndex = 2;
     select.dispatchEvent(new Event('change', {bubbles:true}));
     await tick();
     const heading = document.querySelector('#sentiment h3').textContent;
+    if (document.querySelector('#sm-live')) throw Error('live data mixed into history');
+    if (document.getElementById('sm-compare')) throw Error('minute data in history');
     if (!heading.includes('2026-12-17')) throw Error('date switch');
     document.querySelector('#sm-ladder summary').click();
     const row = document.querySelector('#sm-ladder tbody td');
@@ -77,6 +109,17 @@ class SentimentBrowserTests(unittest.TestCase):
         history = [dict(stats, day="20261217", r=35), dict(stats, r=48, cycle="修复")]
         samples = [dict(selected=s, detail=detail, history=history, status={})
                    for s in reversed(history)]
+        samples[0]["intraday"] = {"scqx": {"day": "20261221", "slot": "10:00", "up": 10,
+                                              "down": 8, "state": "live", "limit_up": 0}}
+        pair = dict(day="20261221", slot="10:00", raw="<img src=x>", local=42, kind="label")
+        samples[0]["comparison"] = dict(state="tracking", days=1, window=20, latest=pair,
+                                        paired=1, observed=1, same=0, opposite=0, flat=0,
+                                        recent=[pair], daily=[], no_stamp=1, by_label=[])
+        samples[0]["board"] = {"state": "live", "snapshot": {
+            "day": "20261221", "slot": "10:00", "up": 1350, "down": 1030, "flat": 80,
+            "accepted": 2460, "expected": 2500, "coverage": 98.4, "bounded": 2400,
+            "finished": "2026-12-21T10:01:11+08:00",
+        }}
         page = (STATIC / "index.html").read_text(encoding="utf-8")
         page = page.replace("/static/", STATIC.as_uri() + "/")
         script = SCRIPT.replace("__SAMPLES__", json.dumps(samples))

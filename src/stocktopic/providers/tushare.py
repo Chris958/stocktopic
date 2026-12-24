@@ -294,7 +294,7 @@ class TushareClient:
 
     def sentiment_limits(self, day: str) -> list[dict[str, Any]]:
         return self._paged_call(
-            "stk_limit", {"trade_date": day}, "ts_code,trade_date,up_limit,down_limit",
+            "stk_limit", {"trade_date": day}, "ts_code,trade_date,pre_close,up_limit,down_limit",
             page_size=5000, max_pages=4,
         )
 

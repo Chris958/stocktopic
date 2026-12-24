@@ -4,13 +4,33 @@
 
 > 本项目是研究与监控工具，不构成投资建议，也不会自动交易。
 
+## V0.19 · 每分钟更新主板行情、情绪与龙头观察
+
+已部署 V0.18 TCP 的 Mac mini 拉取新代码后运行 `bash scripts/upgrade_v019.sh`，沿用现有连接参数。交易时段每分钟调度，按同一时段对照两路行情。详见[部署与分钟评分说明](docs/minute-v019.md)。
+
+## V0.18 · 沪深主板行情观察
+
+已配置 CCW 的 Mac mini 更新代码后执行 `bash scripts/upgrade_v018.sh tcp` 启用东财 dcag TCP 行情。在发现与市场情绪中查看主板覆盖率和本机采集时间。此源无行情时间戳，仅供观察。详见[部署、数据来源与停用方法](docs/board-v018.md)。
+
+## V0.17 · Mac mini 与 CCW 盘中接入
+
+以下为历史版本说明。在 V0.17 对应版本上，已安装 V0.15 或 V0.16 的用户运行 `bash scripts/upgrade_v017.sh`，拿到 Token 后再运行 `bash scripts/activate_ccw.sh`。无需开通 rt_k。默认校验 HTTPS，HTTP 明文兼容需在终端单独确认。详见[升级、激活和回退](docs/mac-mini-ccw-v017.md)。
+
+「发现」增加 CCW 题材热度对照，「市场情绪」增加供应商盘中统计，沪深主板收盘周期独立保留。
+
+## V0.16 · 热门题材与板块龙头候选
+
+「发现」页新增独立雷达。仅使用 Tushare 时可查看同花顺分批热榜和收盘涨停题材，开通 CCW 后可按需启用盘中涨停扫描、收盘情绪日线及日历备源。无需续费 rt_k。雷达只做观察。
+
+以下为历史版本说明。详见[双源配置、试用探测与验证步骤](docs/market-radar-v016.md)。
+
 ## V0.15 · 市场情绪
 
 升级后默认进入盘后模式，即使旧配置中 `TUSHARE_RT_K_ENABLED=true` 也会关闭实时采集。
 如将来单独订阅实时数据，使用 `bash scripts/configure_integrations.sh` 显式开启。
 新开关为 `STOCKTOPIC_RT_K_OPT_IN`，旧开关设为 false 时仍会阻止实时调用。
 
-Mac mini 从 V0.14 升级时，在原安装目录更新代码后执行 `bash scripts/upgrade_v015.sh`，自动备份数据库和配置。
+V0.15 的历史升级脚本仅适用于对应版本。
 首次启动会自动检查数据库并从近到远回补。打开「市场情绪」查看来源覆盖、缺口、趋势和逐股明细。
 无需设置新的行情密钥。业务时间统一按上海时间处理。详见[数据与计算说明](docs/SENTIMENT.md)。
 
