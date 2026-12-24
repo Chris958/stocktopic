@@ -91,8 +91,8 @@ jobs:
           SCHEMAS.update({
               "thsrdbkgg": [("code", "代码", "stock_code"), ("name", "名称", "stock_name"),
                             ("price", "现价"), ("change_percent", "change", "涨幅"),
-                            ("high", "几天几板"), ("first_limit_up_timestamp", "first_limit_up_time", "首封"),
-                            ("last_limit_up_timestamp", "last_limit_up_time", "终封"),
+                            ("high", "几天几板"), ("first_limit_up_timestamp", "first_limit_up_time", "first_limit_up", "首封"),
+                            ("last_limit_up_timestamp", "last_limit_up_time", "last_limit_up", "终封"),
                             ("reason_type", "涨停原因"), ("reason_info", "涨停解析")],
               "jxbkfs": [("板块代码",), ("时间",), ("板块名称",), ("价格",), ("涨幅",), ("成交量",), ("分钟成交额",)],
               "bkzts": [("plate_code", "板块代码"), ("limit_up_count", "涨停数"), ("source_date", "源数据日期")],
@@ -155,49 +155,6 @@ jobs:
 
           def pick(obj, keys):
               return next((obj[k] for k in keys if k in obj), None)
-
-          def singleton(body,d):
-              if not isinstance(body,dict):
-                  return []
-              data = body.get("data")
-              obj = {**body, **data} if isinstance(data,dict) else body
-              qty = pick(obj,raw_keys(d,("limit_up_count","涨停数","limit_up_num","ZTCount","ZTNum","ZtNum","zt_num","ZtCount")))
-              day = pick(obj,raw_keys(d,("source_date","源数据日期","Day","day","date","Date")))
-              if not re.fullmatch(r"[0-9]{1,6}", str(qty)) or not date_key(day):
-                  return []
-              return [dict(plate_code=str(pick(obj,("plate_code","板块代码")) or IDS["jxbk"]),
-                           limit_up_count=int(qty),source_date=date_key(day))]
-
-          def subthemes(body,d):
-              fields = {
-                  "code":("code","stock_code","StockID","StockCode","Code","股票代码","代码"),
-                  "name":("name","stock_name","StockName","Name","股票名称","名称"),
-                  "subtheme":("subtheme","sub_theme","sub_name","theme_name","题材细分","细分题材"),
-                  "heat":("heat","hot","popularity","Heat","人气","个股人气"),
-                  "description":("description","desc","intro","company_info","公司介绍","个股介绍"),
-              }
-              keys = {k:raw_keys(d,v) for k,v in fields.items()}
-              result = []
-              def walk(item, parent, depth):
-                  if depth>7 or len(result)>5000:
-                      return
-                  if isinstance(item,list):
-                      for sub in item:
-                          walk(sub,parent,depth+1)
-                  elif isinstance(item,dict):
-                      code = pick(item, keys["code"])
-                      if re.fullmatch(r"[0-9]{6}",str(code)) and pick(item,keys["name"]):
-                          row = {k:pick(item,v) for k,v in keys.items() if any(x in item for x in v)}
-                          if parent and not row.get("subtheme"):
-                              row["subtheme"]=parent
-                          result.append(row)
-                          return
-                      current = pick(item,keys["subtheme"]+["name","title","Name","Title","subject"]) or parent
-                      for sub in item.values():
-                          if isinstance(sub,(dict,list)):
-                              walk(sub,current,depth+1)
-              walk(body,None,0)
-              return result
 
           def verify_child(page, rows, label):
               parent = PARENTS[page]
@@ -388,6 +345,8 @@ jobs:
                           status(page + "/shape", "ERRCODE_ZERO" if body["errcode"] in (0, "0") else "ERRCODE_NOT_ZERO")
               else:
                   rows, columns = rows_of(body)
+              if page == "thsrdbkgg":
+                  rows = ths_members(body,rows)
               if page == "bkzts":
                   rows = singleton(body,d)
               if page == "tckxf":
@@ -520,6 +479,154 @@ jobs:
           import ccw_fields
           from ccw_fields import SCHEMAS, IDS, DATES, TABLES, date_key, route, rows_of, inspect_rows, source_table
           ccw_fields.report = status
+          from ccw_fields import pick, raw_keys, raw_specs, date_key
+          def metadata_fields(d, key):
+              hint = raw_specs(d).get(key, {})
+              path = hint.get("path") if isinstance(hint,dict) else hint
+              if not isinstance(path,str) or len(path)>256:
+                  return []
+              return re.findall(r"[A-Za-z_][A-Za-z_0-9]*|\d+",path)
+
+          def shape(page,field,obj):
+              allowed = ("StockID StockName StockCode StockList ID Code Name Info Brief Desc Intro Describe Hot HotValue "
+                  "Popular Popularity Heat HotNum Reason Detail Content StockInfo CompanyInfo Description StockDesc "
+                  "code name price change high reason_type reason_info last_limit_up_time first_limit_up_time "
+                  "first_limit_up_timestamp last_limit_up_timestamp last_limit_up first_limit_up reason reasons "
+                  "limit_up_reason limit_up_reason_info change_tag shape List Count ZT ZTNum Num ZTCount Date").split()
+              kind="ARRAY" if isinstance(obj,list) else "OBJECT" if isinstance(obj,dict) else "VALUE"
+              count=len(obj) if isinstance(obj,(dict,list)) else None
+              if isinstance(obj,list) and obj:
+                  obj=obj[0]
+                  if isinstance(obj,list):
+                      kind+="_WIDTH_"+str(len(obj))
+              if isinstance(obj,dict):
+                  kind+="_"+"_".join(k for k in allowed if k in obj)
+              status(page+"/shape",field+"_"+kind[:116],count)
+
+          def singleton(body,d):
+              if not isinstance(body,dict):
+                  return []
+              data = body.get("data")
+              obj = {**body, **data} if isinstance(data,dict) else body
+              target = IDS["jxbk"]
+              node = obj.get("List",obj)
+              if isinstance(node,dict) and target in node:
+                  node=node[target]
+              if isinstance(node,list):
+                  if len(node)==1:
+                      node=node[0]
+                  else:
+                      match=[v for v in node if isinstance(v,dict) and str(pick(v,("plate_code","Code","ID")))==target]
+                      if len(match)==1:
+                          node=match[0]
+              qty = pick(node,raw_keys(d,("limit_up_count","涨停数","limit_up_num","ZTCount","ZTNum","ZtNum","zt_num","ZtCount"))) if isinstance(node,dict) else None
+              day = pick(obj,raw_keys(d,("source_date","源数据日期","Day","day","date","Date")))
+              path=metadata_fields(d,"涨停数") or metadata_fields(d,"limit_up_count")
+              if qty is None and path and path[0]=="List":
+                  if isinstance(node,(int,str)):
+                      qty=node
+                  elif isinstance(node,list) and path[-1].isdigit() and int(path[-1])<len(node):
+                      qty=node[int(path[-1])]
+              if not re.fullmatch(r"[0-9]{1,6}", str(qty)) or not date_key(day):
+                  shape("bkzts","LIST",obj.get("List"))
+                  status("bkzts/shape","COUNT_PATH_TOKENS",len(path))
+                  if qty is None:
+                      status("bkzts/shape","COUNT_MISSING")
+                  if not date_key(day):
+                      status("bkzts/shape","DAY_MISSING")
+                  return []
+              return [dict(plate_code=str(pick(obj,("plate_code","板块代码")) or target),
+                           limit_up_count=int(qty),source_date=date_key(day))]
+
+          def ths_members(body, rows):
+              data=body.get("data",body) if isinstance(body,dict) else {}
+              target=IDS["thsrdbk"]
+              groups=[data] if isinstance(data,dict) and "stock_list" in data else rows
+              if not any(isinstance(item,dict) and "stock_list" in item for item in groups):
+                  return rows
+              matched=[item for item in groups if isinstance(item,dict) and str(pick(item,("code","plate_code")))==target]
+              if len(matched)!=1:
+                  status("thsrdbkgg/shape","PARENT_NOT_FOUND")
+                  return []
+              stocks=matched[0].get("stock_list")
+              shape("thsrdbkgg","MEMBERS",stocks)
+              if not isinstance(stocks,list):
+                  return []
+              out=[]
+              for row in stocks:
+                  if not isinstance(row,dict):
+                      return stocks
+                  r=dict(row)
+                  for key in ("reason","limit_up_reason","reason_detail"):
+                      sub=r.get(key)
+                      if isinstance(sub,dict):
+                          for k in ("reason_type","reason_info"):
+                              if k in sub:
+                                  r.setdefault(k,sub[k])
+                  out.append(r)
+              return out
+
+          def subthemes(body,d):
+              fields = {
+                  "code":("code","stock_code","StockID","StockCode","Code","股票代码","代码"),
+                  "name":("name","stock_name","StockName","Name","股票名称","名称"),
+                  "subtheme":("subtheme","sub_theme","sub_name","theme_name","题材细分","细分题材"),
+                  "heat":("heat","hot","popularity","Heat","Hot","HotValue","HotNum","Popularity","人气","个股人气"),
+                  "description":("description","desc","intro","company_info","Description","Desc","Intro","CompanyInfo","StockDesc","Describe","公司介绍","个股介绍"),
+              }
+              keys = {k:raw_keys(d,v) for k,v in fields.items()}
+              result = []
+              if isinstance(body,dict):
+                  for tag in ("Stocks","StockList"):
+                      if tag in body:
+                          shape("tckxf",tag,body[tag])
+              for field in fields:
+                  path=metadata_fields(d,field)
+                  if path and len(path[-1]) < 48 and not path[-1].isdigit():
+                      keys[field].insert(0,path[-1])
+              def walk(item, parent, depth):
+                  if depth>7 or len(result)>5000:
+                      return
+                  if isinstance(item,list):
+                      for sub in item:
+                          walk(sub,parent,depth+1)
+                  elif isinstance(item,dict):
+                      code = pick(item, keys["code"])
+                      if re.fullmatch(r"[0-9]{6}",str(code)) and pick(item,keys["name"]):
+                          row = {k:pick(item,v) for k,v in keys.items() if any(x in item for x in v)}
+                          if parent and not row.get("subtheme"):
+                              row["subtheme"]=parent
+                          result.append(row)
+                          return
+                      current = pick(item,keys["subtheme"]+["name","title","Name","Title","subject"]) or parent
+                      for sub in item.values():
+                          if isinstance(sub,(dict,list)):
+                              walk(sub,current,depth+1)
+              walk(body,None,0)
+              extra = {}
+              for r in result:
+                  code = r.get("code")
+                  if code is not None:
+                      full = extra.setdefault(str(code),{})
+                      for key in ("description","heat"):
+                          if key in r and r[key] not in (None,""):
+                              full[key]=r[key]
+              combined = {}
+              for r in result:
+                  code=str(r["code"])
+                  for k,v in extra.get(code,{}).items():
+                      if r.get(k) in (None,""):
+                          r[k]=v
+                  combined[(code,str(r.get("subtheme")))]=r
+              valid=list(combined.values())
+              for k in fields:
+                  status("tckxf/fields","PRESENT_"+k,sum(k in r for r in valid))
+              return valid
+
+
+          ccw_fields.subthemes=subthemes
+          ccw_fields.singleton=singleton
+          ccw_fields.ths_members=ths_members
 
           def inspect_page(page):
               path = route(page)
