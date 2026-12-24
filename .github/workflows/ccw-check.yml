@@ -346,7 +346,7 @@ jobs:
               else:
                   rows, columns = rows_of(body)
               if page == "thsrdbkgg":
-                  rows = ths_members(body,rows)
+                  rows = ths_members(body,rows,d)
               if page == "bkzts":
                   rows = singleton(body,d)
               if page == "tckxf":
@@ -538,7 +538,58 @@ jobs:
               return [dict(plate_code=str(pick(obj,("plate_code","板块代码")) or target),
                            limit_up_count=int(qty),source_date=date_key(day))]
 
-          def ths_members(body, rows):
+          def quote_fields(stocks,d):
+              # Match only field references from the source rows. Never evaluate vendor code.
+              possible = {
+                  "price": ("price","现价","latest_price","last_price","new_price","now_price","current_price",
+                            "stock_price","trade_price","latest","last_px","lastPrice","newPrice","price_now"),
+                  "change_percent": ("change_percent","涨幅","change_rate","change_pct","change_ratio",
+                                     "pct_chg","rise_rate","increase_rate","changePercent","chg_pct","change"),
+              }
+              keys=set().union(*(r.keys() for r in stocks if isinstance(r,dict)))
+              extra={}
+              sample=d.get("python_example")
+              if isinstance(sample,str) and len(sample)<=64000:
+                  # Accept a literal source field only for a matching output label.
+                  for target, names in possible.items():
+                      candidates=set()
+                      for line in sample.splitlines():
+                          if len(line)>512 or not any(re.match(
+                              r"""^\s*(?:["']?"""+re.escape(lbl)+r"""["']?\s*[:=]|\w+\[["']"""+re.escape(lbl)+r"""["']\]\s*=)""",line)
+                              for lbl in names[:2]):
+                              continue
+                          rhs=re.split("[:=]",line,1)[-1]
+                          refs=re.findall(r"""(?:\.get\(\s*|\[\s*)["']([\w.-]{1,48})["']""",rhs)
+                          candidates.update(k for k in refs if k in keys and k not in ("code","name","high","change_tag"))
+                      if len(candidates)==1:
+                          extra[target]=next(iter(candidates))
+              for target,names in possible.items():
+                  key=next((k for k in names if k in keys),extra.get(target))
+                  if not key:
+                      status("thsrdbkgg/fields",target+"_NOT_IN_ROWS")
+                      continue
+                  if key==extra.get(target) and key not in names:
+                      tag="EXAMPLE_REFERENCE"
+                  else:
+                      tag=key
+                  present=0
+                  for row in stocks:
+                      value=row.get(key)
+                      if value is not None and re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)%?",str(value).strip()):
+                          present+=1
+                  status("thsrdbkgg/fields",target+"_FROM_"+tag,present)
+                  if present:
+                      for row in stocks:
+                          row[target]=row.get(key)
+              if any(not all(t in r for t in possible) for r in stocks):
+                  symbols=("latest_price last_price new_price now_price stock_price trade_price latest "
+                           "close prev_close pre_close cur_price price_new hot change_rate change_ratio "
+                           "change_pct change_percent increase rate 10 199112 330323 1968584 "
+                           "market_data stock_data quote quotes data info change_amount last change_value").split()
+                  status("thsrdbkgg/shape","QUOTES_"+"_".join(k for k in symbols if k in keys),len(keys))
+                  status("thsrdbkgg/shape","NESTED_OBJECTS",sum(isinstance(v,dict) for v in stocks[0].values()))
+
+          def ths_members(body, rows,d):
               data=body.get("data",body) if isinstance(body,dict) else {}
               target=IDS["thsrdbk"]
               groups=[data] if isinstance(data,dict) and "stock_list" in data else rows
@@ -564,6 +615,8 @@ jobs:
                               if k in sub:
                                   r.setdefault(k,sub[k])
                   out.append(r)
+              if out:
+                  quote_fields(out,d)
               return out
 
           def subthemes(body,d):
@@ -619,6 +672,7 @@ jobs:
                           r[k]=v
                   combined[(code,str(r.get("subtheme")))]=r
               valid=list(combined.values())
+              status("tckxf/fields","UNIQUE_STOCK_CODES",len({r["code"] for r in valid}))
               for k in fields:
                   status("tckxf/fields","PRESENT_"+k,sum(k in r for r in valid))
               return valid
