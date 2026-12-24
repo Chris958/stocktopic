@@ -17,36 +17,22 @@ jobs:
     timeout-minutes: 3
     environment: ccw-integration
     steps:
-      # This step has no secret environment. Never send credentials over HTTP.
-      - name: Verify vendor transport without credentials
+      # Anonymous catalogue check only on the first push. No TLS is available on this gateway.
+      - name: Check CCW HTTP catalogue without a token
         shell: python
         run: |
           import http.client
           import os
           import socket
-          import ssl
 
-          HOST = "api.codingchangeworld.com"
-
-          def check(tls):
-              if tls:
-                  conn = http.client.HTTPSConnection(HOST, timeout=12, context=ssl.create_default_context())
-              else:
-                  conn = http.client.HTTPConnection(HOST, timeout=12)
+          def check():
+              conn = http.client.HTTPConnection("api.codingchangeworld.com", port=80, timeout=12)
               try:
-                  conn.connect()
-                  if tls:
-                      return "HTTPS_OK"
-                  # Only check the documented catalog anonymously. Ignore body and redirects.
                   conn.request("GET", "/api/v1/pages/", headers={"Accept": "application/json"})
                   return f"HTTP_{conn.getresponse().status}"
               except socket.gaierror:
                   return "DNS_FAILED"
-              except ssl.SSLCertVerificationError:
-                  return "CERTIFICATE_FAILED"
-              except ssl.SSLError:
-                  return "TLS_FAILED"
-              except (TimeoutError, socket.timeout):
+              except TimeoutError:
                   return "TIMEOUT"
               except ConnectionRefusedError:
                   return "CONNECTION_REFUSED"
@@ -54,27 +40,33 @@ jobs:
                   return "PEER_CLOSED"
               except ConnectionResetError:
                   return "CONNECTION_RESET"
-              except OSError as err:
-                  return f"OS_ERROR_{err.errno}"
+              except OSError:
+                  return "CONNECTION_FAILED"
               except Exception:
                   return "HTTP_PROTOCOL_ERROR"
               finally:
                   conn.close()
 
-          secure = check(True)
-          lines = ["gateway | HTTPS | " + secure]
-          if secure != "HTTPS_OK" and secure != "DNS_FAILED":
-              lines.append("gateway | anonymous catalog only | " + check(False))
-          if secure != "HTTPS_OK":
+          result = check()
+          ok = result in ("HTTP_401", "HTTP_200")
+          lines = ["gateway | anonymous catalog | " + result,
+                   "transport | HTTP_PLAINTEXT | no encryption or server authentication"]
+          if not ok:
               lines.append("setup | STOPPED_BEFORE_AUTH")
+          elif os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["GITHUB_RUN_ATTEMPT"] == "1":
+              lines.append("setup | CONNECTIVITY_ONLY | no API key sent")
           for line in lines:
               print(line)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write("### CCW transport\n\n" + "\n".join("- " + s for s in lines) + "\n")
-          raise SystemExit(int(secure != "HTTPS_OK"))
+              out.write("### CCW HTTP transport\n\n" + "\n".join("- " + s for s in lines) + "\n")
+          raise SystemExit(int(not ok))
 
-      # Keep this step self-contained. No checkout, third-party actions, or remote scripts.
-      - name: Check sector schemas using verified HTTPS (no response bodies)
+      # Owner-initiated dispatch or rerun only. Never send credentials on the initial push.
+      # X-API-Key is plaintext in transit. No redirects, checkout, remote scripts or artifacts.
+      - name: Check CCW sector schemas over plaintext HTTP
+        if: >-
+          github.triggering_actor == github.repository_owner &&
+          (github.event_name == 'workflow_dispatch' || github.run_attempt != '1')
         shell: python
         env:
           CCW_API_KEY: ${{ secrets.CCW_API_KEY }}
@@ -122,7 +114,10 @@ jobs:
                   if host != HOST or path not in {f"/api/v1/page/{p}/?mode=realtime" for p in SCHEMAS}:
                       return "BLOCKED", None
                   headers["X-API-Key"] = KEY
-              conn = http.client.HTTPSConnection(host, timeout=12, context=TLS)
+                  conn = http.client.HTTPConnection(HOST, port=80, timeout=12)
+              else:
+                  # A gateway response is untrusted. Only non-credentialed HTTPS source calls.
+                  conn = http.client.HTTPSConnection(host, timeout=12, context=TLS)
               try:
                   conn.request("GET", path, headers=headers)
                   res = conn.getresponse()
@@ -194,8 +189,8 @@ jobs:
               code, response = get(HOST, f"/api/v1/page/{page}/?mode=realtime", gateway=True)
               if code != "OK":
                   status(page + "/gateway", code)
-                  return False, code not in ("HTTP_401", "HTTP_403", "HTTP_429", "ECHO_BLOCKED",
-                                             "TIMEOUT", "CONNECTION_FAILED", "TLS_FAILED", "CERTIFICATE_FAILED")
+                  # Stop rather than repeatedly send the key after a transport failure.
+                  return False, code == "HTTP_404"
               if not isinstance(response, dict) or response.get("status_msg") != "success":
                   status(page, "PROVIDER_REJECTED")
                   return False, False
@@ -214,14 +209,15 @@ jobs:
                   return inspect_rows(page, rows, columns, False), True
               status(page + "/gateway", "SOURCE_CONFIG" if d.get("source_url") else "NO_ROWS")
               raw = d.get("source_url")
-              if not isinstance(raw, str) or d.get("method") != "GET":
+              if not isinstance(raw, str) or len(raw) > 8192 or d.get("method") != "GET":
                   status(page + "/source", "NO_SUPPORTED_GET")
                   return False, True
               url = urlsplit(raw)
               domain = r"(?:[a-z0-9-]+\.)*10jqka\.com\.cn" if page == "thsrdbk" else r"(?:[a-z0-9-]+\.)*(?:kaipanla|longhuvip)\.com"
               if (url.scheme != "https" or not re.fullmatch(domain, url.hostname or "")
                       or url.port not in (443, None) or url.username is not None or url.fragment
-                      or KEY in unquote(raw) or not url.path.startswith("/") or url.path.startswith("//")):
+                      or KEY in unquote(raw) or not url.path.startswith("/") or url.path.startswith("//")
+                      or any(c in raw for c in ("\r", "\n", "\t", "\\"))):
                   status(page + "/source", "UNSUPPORTED_HTTPS_TARGET")
                   return False, True
               # Send no gateway credentials, cookies or downloaded headers to source hosts.
@@ -235,7 +231,7 @@ jobs:
           def main():
               if not KEY:
                   status("setup", "WAITING_FOR_ENVIRONMENT_SECRET")
-                  return 0
+                  return 1
               if not re.fullmatch(r"[!-~]{6,512}", KEY):
                   status("setup", "INVALID_KEY_FORMAT")
                   return 1
