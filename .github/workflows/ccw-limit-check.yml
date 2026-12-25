@@ -46,11 +46,18 @@ jobs:
               raw=r.read(5000000).decode()
               if key in raw:raise SystemExit('echo')
               d=json.loads(raw)["data"]
-              show(d)
+              def fmt(x):
+                  if isinstance(x,dict):return {k:fmt(v) for k,v in list(x.items())[:25] if safe(k)}
+                  if isinstance(x,list):return [fmt(v) for v in x[:20]]
+                  if isinstance(x,int) and -10<=x<=50000:return x
+                  if isinstance(x,str) and re.fullmatch(r"[A-Za-z_一-龥0-9.\[\] ]{1,39}",x) and key not in x and not re.search('token|password|secret|key|cookie',x,re.I): return x
+                  return type(x).__name__
+              print("fields mapping",fmt(d.get("raw_fields")))
+              print("fields urls",[{k:fmt(v) for k,v in x.items() if k in ('raw_data_path','name','date_path','method','success_field','success_value','pid_type')} for x in d.get('source_urls',[]) if isinstance(x,dict)])
               print("date",str(d.get("source_date") or d.get("date"))[:10] if re.fullmatch("[0-9-]{8,10}",str(d.get("source_date") or d.get("date"))) else "-")
               seen=set()
               def visit(obj,depth=0):
-                  if depth>4 or len(seen)>=5:return
+                  if depth>4 or len(seen)>=8:return
                   if isinstance(obj,list):
                       for z in obj[:6]: visit(z,depth+1)
                   if not isinstance(obj,dict):return
@@ -59,7 +66,8 @@ jobs:
                       if k not in ("source_url","url") or not isinstance(v,str) or v in seen:continue
                       seen.add(v)
                       u=urlsplit(v)
-                      if not re.fullmatch(r"(?:[a-z0-9-]+\.)*(?:10jqka\.com\.cn|kaipanla\.com|longhuvip\.com)",u.hostname or ""):continue
+                      print("fields vendor",next((i for i in ["10jqka.com.cn","kaipanla.com","longhuvip.com","xuangubao.cn","wscn.net","xgb.cn","kaipanla.cn"] if (u.hostname or "").endswith(i)), "other"), "https",u.scheme=="https")
+                      if not re.fullmatch(r"(?:[a-z0-9-]+\.)*(?:10jqka\.com\.cn|kaipanla\.com|longhuvip\.com|xuangubao\.cn)",u.hostname or ""):continue
                       method=obj.get("method","GET")
                       ok=(u.scheme=="https" and u.username is None and u.port in (443,None) and not u.fragment and key not in unquote(v))
                       print("paging",[(i,num[0]) for i,num in parse_qs(u.query).items() if i in ('page','pageSize','pagesize','limit','offset','page_size','size','page_no') and num[0].isdigit() and len(num[0])<=5])
@@ -72,6 +80,15 @@ jobs:
                       if z.status==200:
                           body=json.loads(z.read(5000000))
                           show(body)
+                          if page=="thszt":
+                              a=body["data"]["info"]
+                              print("fields pagination",fmt(body["data"]["page"]),"day",str(body["data"].get("date"))[:10] if re.fullmatch('[0-9-]+',str(body["data"].get("date"))) else "other")
+                              print("fields types",[(k,type(a[0].get(k)).__name__,len(str(a[0].get(k))),sum(bool(str(x.get(k) or "").strip()) for x in a)) for k in ("reason_type","first_limit_up_time","last_limit_up_time","latest","turnover_rate","limit_up_type","change_rate","order_amount","limit_up_suc_rate")])
+                              print("fields status",fmt(body.get("status_code")))
+                          if page=="kplzt":
+                              for t in ('list','List','data'):
+                                  if isinstance(body.get(t),list):
+                                      print("fields kpl",t,len(body[t]),"status",fmt(body.get("errcode")))
                           if isinstance(body,dict) and isinstance(body.get("data"),dict):
                               print("count", {k:v for k,v in body["data"].items() if k in ("total","page","count","limit","page_size") and isinstance(v,int) and v<100000})
               visit(d)
