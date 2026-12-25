@@ -103,6 +103,28 @@ def candidate(member, row, gene):
             "score": round(sum(parts.values()), 1), "parts": parts, "themes": []}
 
 
+def membership_changes(previous, current):
+    """Separate pool entry/exit from reassignment of stocks that stayed sealed."""
+    version = current.get("attribution", {}).get("version")
+    if (not version or previous.get("attribution", {}).get("version") != version
+            or previous.get("day") != current.get("day")):
+        return {}
+    prior = {t["name"]: {m["code"] for m in t["members"]} for t in previous["themes"]}
+    for m in previous["attribution"]["outside"]:
+        if m["direction"]:
+            prior.setdefault(m["direction"], set()).add(m["code"])
+    before = set(previous["pool_codes"])
+    now = set(current["pool_codes"])
+    changes = {}
+    for t in current["themes"]:
+        old = prior.get(t["name"], set())
+        new = {m["code"] for m in t["members"]}
+        changes[t["name"]] = dict(delta=len(new)-len(old), entered=len(new-before),
+                                  exited=len(old-now), reassigned_in=len((new-old) & before),
+                                  reassigned_out=len((old-new) & now))
+    return changes
+
+
 def research(db, stats, rows, radar, prior, previous):
     if (radar.get("primary") != "board" or not radar.get("pool_codes")
             or (stats["day"], stats["slot"]) != (radar["day"], radar["slot"])):
@@ -137,7 +159,7 @@ def research(db, stats, rows, radar, prior, previous):
         origin = MarketClock.normalize(datetime.fromisoformat(prev_stamp))
         if not -60 <= (seen-origin).total_seconds() <= MAX_AGE:
             previous = {}
-    before = {t["name"]: t["count"] for t in previous.get("themes", [])}
+    changes = membership_changes(previous, radar)
     for theme in radar["themes"]:
         name = theme["name"]
         members = {m["code"] for m in theme["members"]}
@@ -148,9 +170,10 @@ def research(db, stats, rows, radar, prior, previous):
             spread = sum(int(rows[c]["change_percent"] > 0)
                          - int(prior[c]["change_percent"] > 0) for c in matched)
         net = [rows[c]["net_inflow"] for c in codes if rows[c]["net_inflow"] is not None]
-        delta = theme["count"] - before[name] if name in before else None
+        change = changes.get(name, {})
         data = {"name": name, "count": theme["count"], "height": theme["height"],
-                "delta": delta, "shared": len(members & common), "size": len(codes),
+                "delta": change.get("delta"), "change": change,
+                "shared": len(members & common), "size": len(codes),
                 "advance": sum(rows[c]["change_percent"] > 0 for c in codes),
                 "spread": spread, "net": sum(net) if len(net) == len(codes) and net else None,
                 "mean": round(sum(rows[c]["change_percent"] for c in codes)/len(codes), 2)

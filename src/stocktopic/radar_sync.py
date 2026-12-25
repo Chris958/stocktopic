@@ -11,6 +11,7 @@ from .market_clock import MarketClock
 from .minute_clock import MAX_AGE, minute_slot, run_minutes
 from .providers.ccw import REQUESTS_PER_SECOND, CCWError, Client, transport
 from .radar import discover, heat_groups, hot_snapshot
+from .theme_attribution import aggregate
 
 STATUS = "radar_job_v2"
 RETRYABLE_CLOSE = {
@@ -229,7 +230,8 @@ def publish_board(db, stats, rows):
         data = discover(db, day, {"board": sealed}, watch.get("ranks", {}) if hot else {},
                         finished.strftime("%H:%M:%S"))
     else:
-        data = dict(pool_size=0, pool_codes=[], themes=[], primary="board", matched=0, rejected=[])
+        data = dict(pool_size=0, pool_codes=[], primary="board", matched=0, rejected=[],
+                    **aggregate({}, {}))
     stamp = (datetime.fromtimestamp(stats["oldest"], finished.tzinfo).isoformat()
              if stats["date_verified"] else None)
     data.update(day=day, slot=slot, captured=stats["finished"], timestamp=stamp,
