@@ -15,12 +15,18 @@
     incomplete_page:'分页不完整', unsafe_source:'源地址未通过校验', source_http_429:'源站限流',
     http_401:'鉴权失败', http_403:'权限不足', http_429:'限流', empty_unverified:'返回空表'};
   let pending = false, generation = 0, previous = '';
-  function member(m, i) {
+  function member(m, i, core) {
     const facts = [m.height ? (m.height === 1 ? '首板' : m.height + ' 连板') : '身位待核实',
       m.height && (m.verified ? '逐日核验' : '来源标注'), m.conflict && '高度有分歧',
       m.time && m.time + ' 涨停', m.opens != null && ('开板 ' + m.opens + ' 次'),
       m.rank && ('热榜 #' + m.rank), m.evidence, m.sources.map(k => names[k] || k).join(' / ')];
     if (m.detail?.reason) facts.push((names[m.detail.reason_source] || '原因') + ' · ' + m.detail.reason);
+    if (m.matched_tags?.length) facts.push('命中 ' + m.matched_tags.join(' / '));
+    if (m.other_segments?.length) facts.push('同线关联 ' + m.other_segments.join('、'));
+    if (m.related?.length) facts.push('其他方向 ' + m.related.join('、'));
+    if (m.basis) facts.push(m.basis);
+    if (m.peers && m.related?.length) facts.push('其他涨停股直接匹配数 ' +
+      Object.entries(m.peers).map(([name,n]) => name + ' ' + n).join(' / '));
     const q = m.quote;
     if (q) {
       facts.push('最新 ' + q.price + ' 元', '涨跌 ' + q.change_percent + '%');
@@ -28,16 +34,67 @@
       if (q.amount != null) facts.push('成交 ' + (q.amount/1e8).toFixed(2) + ' 亿');
       if (q.speed_percent != null) facts.push('涨速 ' + q.speed_percent + '%');
     }
-    return '<li><b>' + (i+1) + '　' + esc(m.name) + '</b> <small>' + esc(m.code) +
+    const label = m.direction ? [m.direction, m.segment].join(' / ') : m.basis ? '待归因' : '';
+    return '<li data-segment="' + esc(m.segment) + '"><b>' + (i+1) + '　' + esc(m.name) +
+      '</b> ' + (core && core === m.code ? '<em>核心候选</em> ' : '') +
+      (label ? '<em>' + esc(label) + '</em> ' : '') + '<small>' + esc(m.code) +
       '</small><span>' + esc(facts.filter(Boolean).join(' · ')) + '</span></li>';
   }
+  const selections = new Map();
+  let snapshotDay;
+  function branchControls(t) {
+    if (!t.segments?.length) return '';
+    const codes = new Map(t.members.map(m => [m.code, m.name]));
+    const parts = [{name:'全部',count:t.count}, ...t.segments];
+    return '<div class="radar-branches" role="group" aria-label="按细分题材筛选">' +
+      parts.map((g,i) => {
+        const top = codes.get(g.core);
+        return '<button type="button" data-branch="' + esc(i ? g.name : '') +
+          '" aria-pressed="' + (i === 0) + '">' + esc(g.name) + ' <b>' + esc(g.count) +
+          '</b>' + (top ? ' · ' + esc(top) : '') + '</button>';
+      }).join('') + '</div>';
+  }
+  function selectBranch(panel, value) {
+    const buttons = [...panel.querySelectorAll('button[data-branch]')];
+    if (!buttons.some(b => b.dataset.branch === value)) value = '';
+    buttons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.branch === value)));
+    panel.querySelectorAll('li[data-segment]').forEach(li => {
+      li.hidden = !!value && li.dataset.segment !== value;
+    });
+    if (value) selections.set(panel.dataset.theme, value);
+    else selections.delete(panel.dataset.theme);
+  }
+  root.addEventListener('click', event => {
+    const button = event.target.closest('button[data-branch]');
+    if (button) selectBranch(button.closest('details'), button.dataset.branch);
+  });
+  function attributionPanel(a) {
+    if (!a) return '';
+    return '<section class="radar-tally"><h4>主线归属</h4><span>已聚合 <b>' + esc(a.grouped) +
+      '</b></span><span>单股方向 <b>' + esc(a.single) + '</b></span><span>待归因 <b>' +
+      esc(a.missing) + '</b></span></section><p>当日原因直接匹配 ' + esc(a.direct) +
+      ' 只 · 多方向 ' + esc(a.multiple) + ' 只。每股只计入一条主线，关联方向不重复计数。</p>';
+  }
+  function outsidePanel(a) {
+    if (!a?.outside?.length) return '';
+    return '<details data-theme="__outside"><summary><b>未聚合个股</b><span>单股方向 ' +
+      esc(a.single) + ' · 待归因 ' + esc(a.missing) + '</span><strong>' +
+      esc(a.outside.length) + ' 只</strong></summary><ol>' +
+      a.outside.map((m,i) => member(m, i)).join('') + '</ol></details>';
+  }
   function theme(t, i) {
-    const lead = t.members[0];
+    const modern = !!t.segments;
+    const lead = modern ? t.members.find(m => m.code === t.core) : t.members[0];
+    const title = lead ? (modern ? '核心候选 ' : '') + lead.name + ' ' +
+      (lead.height ? lead.height+'板'+(lead.verified ? '' : '待核') : '待核') : '核心待核实';
+    const info = modern ? '主归属 ' + t.count + ' 只 · 原因直接匹配 ' + t.direct + ' 只 · 仅关联 ' +
+      t.related_count + ' 只。点选细分查看成员，序号沿用主线内排名。核心候选需当日原因匹配且连板高度核验一致。' :
+      '当日涨停原因匹配 ' + t.direct + ' 只，其他为关联推断。';
     return '<details data-theme="' + esc(t.name) + '"><summary><b>' + (i+1) + '　' +
       esc(t.name) + '</b><span>' + esc(t.count) + ' 涨停 · ' + esc(t.phase) +
-      '</span><strong>' + esc(lead.name) + ' ' + esc(lead.height ? lead.height+'板'+(lead.verified ? '' : '待核') : '待核') +
-      '</strong></summary><p>当日涨停原因匹配 ' + esc(t.direct) + ' 只，其他为关联推断。按身位、核验情况、开板次数、涨停时间及热榜排名排序。</p><ol>' +
-      t.members.map(member).join('') + '</ol></details>';
+      '</span><strong>' + esc(title) + '</strong></summary><p>' + esc(info) + '</p>' +
+      branchControls(t) + '<ol>' + t.members.map((m,j) => member(m,j,t.core)).join('') +
+      '</ol></details>';
   }
   function heatPanel(h) {
     if (!h?.day) return '';
@@ -79,10 +136,13 @@
       html += '<div class="minute-scroll"><table><thead><tr><th>热门题材</th><th>涨停 / 变化</th>' +
         '<th>平均涨幅</th><th>上涨 / 样本</th><th>上涨增减</th><th>净流入</th></tr></thead><tbody>' +
         m.themes.map(t => '<tr><th>' + esc(t.name) + '</th><td>' + esc(t.count) + ' / ' +
-          signed(t.delta) + '</td><td>' + (t.mean == null ? '—' : signed(t.mean) + '%') +
+          signed(t.delta) + (t.change?.delta != null ?
+            '<small class="radar-flow">入池 ' + esc(t.change.entered) + ' · 离池 ' +
+            esc(t.change.exited) + ' · 改归 +' + esc(t.change.reassigned_in) + '/−' +
+            esc(t.change.reassigned_out) + '</small>' : '') + '</td><td>' + (t.mean == null ? '—' : signed(t.mean) + '%') +
           '</td><td>' + esc(t.advance) + ' / ' + esc(t.size) + '</td><td>' + signed(t.spread) +
           '</td><td>' + money(t.net) + '</td></tr>').join('') + '</tbody></table></div>' +
-        '<p>增减均对比上分钟。样本含涨停成员' + (m.concept_day ? '及 ' + esc(m.concept_day) +
+        '<p>对比上分钟，改归表示仍在涨停池但主线归属变化。样本含涨停成员' + (m.concept_day ? '及 ' + esc(m.concept_day) +
         ' 本地匹配的概念股' : '') + '，净流入为样本当日累计值。</p>';
     }
     html += '<h4>龙头观察分</h4>';
@@ -151,6 +211,8 @@
   }
   function render(r) {
     const s = r.snapshot;
+    if (snapshotDay !== s?.day) selections.clear();
+    snapshotDay = s?.day;
     root.hidden = !states[r.state] || r.state === 'disabled';
     if (root.hidden) return;
     const open = new Set([...root.querySelectorAll('details[open]')].map(d => d.dataset.theme));
@@ -169,16 +231,20 @@
         s.themes.slice(5).map((t,i)=>theme(t,i+5)).join('') + '</details>' : '') :
       '<p>' + (s ? '当前快照中没有至少两只涨停股的共同方向。' : '尚无可核验的涨停池。') + '</p>';
     root.innerHTML = '<header><h3>热门题材 · 板块龙头候选</h3><b>' + esc(states[r.state]) +
-      '</b></header><p>' + esc(timing) + '</p>' + transport + warning + window.boardPanel(r.board, true) + minutePanel(r.minute) + list + reasonPanel(s) +
+      '</b></header><p>' + esc(timing) + '</p>' + transport + warning + window.boardPanel(r.board, true) + minutePanel(r.minute) +
+      attributionPanel(s?.attribution) + list + outsidePanel(s?.attribution) + reasonPanel(s) +
       providerThemes(r.market?.tck) + heatPanel(r.heat) + '<footer>' +
       esc(sources) + '<p>' + (r.ccw_active ? 'CCW 盘中已启用' + (r.transport === 'https' ? ' · HTTPS' : '') : 'CCW 盘中未启用') +
       (r.backup ? ' · 日线备源已启用' : '') + ' · 本机今日请求 ' + esc(r.calls) + ' 次' +
       (r.requests_per_second ? ' · 每秒最多 ' + esc(r.requests_per_second) + ' 次，无每日上限' : '') +
       (r.blocked ? ' · 供应商请求已暂停' : '') + ' · 仅观察，未自动入池或下单</p></footer>';
-    root.querySelectorAll('details').forEach(d => { d.open = open.has(d.dataset.theme); });
+    root.querySelectorAll('details').forEach(d => {
+      d.open = open.has(d.dataset.theme);
+      if (selections.has(d.dataset.theme)) selectBranch(d, selections.get(d.dataset.theme));
+    });
   }
   window.clearRadar = () => {
-    generation++; previous = ''; root.hidden = true; root.replaceChildren();
+    generation++; selections.clear(); previous = ''; root.hidden = true; root.replaceChildren();
   };
   window.refreshRadar = async () => {
     if (!state.authenticated || pending || state.view !== 'candidates') return;

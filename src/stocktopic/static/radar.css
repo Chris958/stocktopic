@@ -58,3 +58,18 @@
   #marketRadar .minute-panel summary {grid-template-columns:minmax(0,1fr) auto auto}
   #marketRadar .minute-panel summary span:nth-child(3) {grid-row:3;grid-column:1/3}
 }
+
+#marketRadar .radar-tally {display:flex; align-items:baseline; flex-wrap:wrap;
+  gap:6px 18px; margin-top:18px; font-size:13px; color:var(--secondary)}
+#marketRadar .radar-tally h4 {margin:0; font-size:16px; color:var(--text)}
+#marketRadar .radar-tally b {color:var(--text); font-size:18px; margin-left:4px}
+#marketRadar .radar-branches {display:flex; gap:6px; flex-wrap:wrap; margin:10px 0}
+#marketRadar .radar-branches button {padding:7px 12px; min-height:34px; max-width:100%;
+  background:var(--surface-solid); color:var(--text); font-size:13px; border-radius:18px;
+  border:1px solid var(--separator); cursor:pointer; overflow-wrap:anywhere; white-space:normal}
+#marketRadar .radar-branches button[aria-pressed=true] {background:var(--blue-soft);
+  color:var(--blue); border-color:var(--blue)}
+#marketRadar li em {color:var(--blue); font-size:12px; font-style:normal; margin:0 4px}
+#marketRadar :is(li,summary b,summary strong) {min-width:0; overflow-wrap:anywhere}
+#marketRadar li[hidden] {display:none}
+#marketRadar .radar-flow {display:block; font-size:11px; margin-top:4px}

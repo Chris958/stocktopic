@@ -37,9 +37,9 @@ from stocktopic.upgrade_backup import backup_database
 sys.path.insert(0, str(Path('scripts').resolve()))
 from configure_integrations import write_updates
 
-if (stocktopic.__version__ != "0.20.1" or
+if (stocktopic.__version__ != "0.20.2" or
         not Path(stocktopic.__file__).resolve().is_relative_to(Path("src").resolve())):
-    raise SystemExit("虚拟环境未指向当前目录的 V0.20.1 源码。")
+    raise SystemExit("虚拟环境未指向当前目录的 V0.20.2 源码。")
 cfg = Settings.from_env()
 if sys.argv[1] != "disable":
     if cfg.board_source == "dcag_tcp" and sys.argv[1] != "tcp":
@@ -61,7 +61,7 @@ if enable and shutil.disk_usage(cfg.db_path.parent).free < 1024**3:
     raise SystemExit("可用空间低于 1 GiB，未启用新采集器。")
 root = Path("data/backups")
 root.mkdir(parents=True, exist_ok=True)
-folder = Path(tempfile.mkdtemp(prefix="v0201-", dir=root))
+folder = Path(tempfile.mkdtemp(prefix="v0202-", dir=root))
 shutil.copyfile(".env", folder / ".env")
 os.chmod(folder / ".env", 0o600)
 if enable:
@@ -92,7 +92,7 @@ for attempt in range(60):
     try:
         conn.request("GET", "/health")
         health = json.load(conn.getresponse())
-        if (health.get("version") == "0.20.1" and health.get("database") == "reachable"
+        if (health.get("version") == "0.20.2" and health.get("database") == "reachable"
                 and health.get("integrations", {}).get("tushare_rt_k_enabled") is False
                 and health.get("integrations", {}).get("board_quotes_enabled") == (sys.argv[1] != "disable")):
             conn.request("GET", "/api/v1/board-quotes?size=1",
@@ -106,7 +106,7 @@ for attempt in range(60):
                 time.sleep(2)
                 continue
             if r.status == 200 and state and (state == "disabled") == (sys.argv[1] == "disable"):
-                print("V0.20.1 服务正常，rt_k 已关闭，主板采集状态", state,
+                print("V0.20.2 服务正常，rt_k 已关闭，主板采集状态", state,
                       "数据源", source or "—", "盘中采集间隔 60 秒")
                 print("盘中涨停原因开关", health["integrations"]["ccw_limit_pool_enabled"])
                 if sys.argv[1] != "disable" and not health["integrations"]["ccw_limit_pool_enabled"]:

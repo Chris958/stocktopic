@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 import zlib
 from collections import defaultdict
 from datetime import date, datetime
@@ -10,9 +9,7 @@ from datetime import date, datetime
 from .board_status import consecutive_boards
 from .market_scope import is_mainboard
 from .providers.ccw import code_of
-from .theme_directions import label_direction
-from .theme_graph import is_broad_parent_tag
-from .tracking_policy import MINIMUM_FORMAL_LIMIT_UPS
+from .theme_attribution import aggregate, evidence, paths
 
 
 def clock(value):
@@ -27,14 +24,7 @@ def clock(value):
 
 
 def labels(raw):
-    result = set()
-    for tag in re.split(r"[+＋，,、；;|｜\n]", str(raw or "")):
-        tag = tag.strip()
-        if (2 <= len(tag) <= 22 and not is_broad_parent_tag(tag)
-                and tag not in {"其他", "其它", "未知", "涨停", "公告", "超跌", "个股异动",
-                                "新股", "次新股", "暂无", "无明确原因", "主板", "None"}):
-            result.add(label_direction(tag) or tag)
-    return result
+    return {name for name, _, _ in paths(raw)}
 
 
 def hot_snapshot(rows, day, until):
@@ -91,7 +81,8 @@ def pool_map(rows, day, universe, limits, until):
                for k in ("trade_date", "日期") if row.get(k)):
             raise ValueError("mixed_dates")
         name = str(row.get("名称") or row.get("name") or universe[code]["name"])
-        if "ST" in name.upper() or "退" in name or row.get("limit", "U") != "U":
+        if (any("ST" in n.upper() or "退" in n for n in (name, universe[code]["name"]))
+                or row.get("limit", "U") != "U"):
             continue
         stamp = clock(row.get("涨停时间") or row.get("first_time"))
         if stamp and stamp > until:
@@ -108,10 +99,10 @@ def pool_map(rows, day, universe, limits, until):
                 "reasons": set(), "industry": row.get("industry"),
                 "opens": row.get("open_times"),
             }
-        pool[code]["reasons"].update(labels(row.get("涨停原因")))
+        if reason := str(row.get("涨停原因") or "").strip():
+            pool[code]["reasons"].add(reason)
         if detail := row.get("limit_detail"):
             pool[code]["detail"] = detail
-            pool[code]["reasons"].update(detail["tags"])
     return pool
 
 
@@ -134,7 +125,7 @@ def discover(db, day, sources, hot, until):
     pool = pools[primary]
     confirmed = heights(db, day, pool)
     tags = db.tags_for_codes(list(pool))
-    groups = defaultdict(list)
+    candidates = {}
     for code, item in pool.items():
         reasons = item.pop("reasons")
         industry = item.pop("industry") or universe[code].get("industry")
@@ -142,13 +133,14 @@ def discover(db, day, sources, hot, until):
         for key in item["sources"]:
             if key != primary:
                 other = pools[key][code]
-                reasons.update(other["reasons"])
+                if not reasons:
+                    reasons.update(other["reasons"])
                 for field in ("time", "reported", "opens"):
                     if item[field] in ("", None) or (field == "reported" and not item[field]):
                         item[field] = other[field]
         detail = item.get("detail")
         if detail:
-            for source in (detail["source"], detail["reason_source"]):
+            for source in (detail.get("source"), detail.get("reason_source")):
                 if source and source not in item["sources"]:
                     item["sources"].append(source)
         item["rank"] = hot.get(code)
@@ -156,34 +148,11 @@ def discover(db, day, sources, hot, until):
         item["height"] = confirmed.get(code, item["reported"]) or None
         item["conflict"] = bool(code in confirmed and item["reported"]
                                 and item["reported"] != confirmed[code])
-        local = set()
-        for tag in tags.get(code, []):
-            if tag["tag_type"] == "theme" and tag["confidence"] >= 0.9:
-                local.update(labels(tag["tag"]))
-        for name in reasons or local or labels(industry):
-            evidence = "涨停原因" if reasons else ("历史关联" if local else "行业")
-            if detail and reasons and detail["reason_source"] != "thszt":
-                evidence = "开盘啦板块"
-            groups[name].append(dict(item, evidence=evidence))
+        local = {tag["tag"] for tag in tags.get(code, [])
+                 if tag["tag_type"] == "theme" and tag["confidence"] >= 0.9 and tag["tag"]}
+        candidates[code] = evidence(item, reasons, local, industry)
 
-    def order(stock):
-        return (-(stock["height"] or 0), -int(stock["verified"]),
-                stock["opens"] if isinstance(stock["opens"], int) else 999,
-                stock["time"] or "99", stock["rank"] or 9999,
-                -len(stock["sources"]), stock["code"])
-
-    themes = []
-    for name, members in groups.items():
-        if len(members) < 2:
-            continue
-        members.sort(key=order)
-        direct = sum(m["evidence"] == "涨停原因" for m in members)
-        phase = ("早期观察" if len(members) < MINIMUM_FORMAL_LIMIT_UPS else
-                 "待验证" if direct >= MINIMUM_FORMAL_LIMIT_UPS else "关联待核实")
-        themes.append({"name": name, "count": len(members), "direct": direct,
-                       "phase": phase, "height": members[0]["height"], "members": members})
-    themes.sort(key=lambda t: (-t["count"], -(t["height"] or 0), -t["direct"], t["name"]))
-    return {"themes": themes, "pool_size": len(pool), "pool_codes": sorted(pool),
+    return {**aggregate(pool, candidates), "pool_size": len(pool), "pool_codes": sorted(pool),
             "primary": primary, "rejected": rejected,
             "matched": sum(len(item["sources"]) > 1 for item in pool.values())}
 

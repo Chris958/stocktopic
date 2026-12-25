@@ -19,7 +19,10 @@ const samples = __SAMPLES__;
 window.fetch = async url => {
   if (url.endsWith('/radar')) {
     const members = ['600001.SH','600002.SH'].map(code => ({
-      name:'<img src=x>', code, sources:['board'], height:2, verified:true, evidence:'涨停原因'
+      name:'<img src=x>', code, direction:'机器人',
+      segment:code === '600001.SH' ? '人形机器人' : '工业机器人',
+      related:['光通信'], peers:{机器人:2,光通信:1},
+      sources:['board'], height:2, verified:true, evidence:'涨停原因'
     }));
     return {ok:true, json:async () => ({state:'stale', ccw_active:true, calls:5,
       requests_per_second:9,
@@ -33,7 +36,11 @@ window.fetch = async url => {
           ths_only:0,board_only:1,price_conflicts:0},
         limit_details:{'600001.SH':{name:'示例',source:'thszt',reason_source:'thszt',
           reason:'<img src=x>测试原因',opens:0,order_amount:5000000,seal_rate:0.5}},
-        themes:[{name:'机器人', phase:'早期观察', direct:2, count:2, members}]
+        attribution:{grouped:2, direct:2, single:0, multiple:2, missing:0, outside:[]},
+        themes:[{name:'机器人', core:'600001.SH', related_count:0, segments:[
+          {name:'人形机器人', count:1, core:'600001.SH'},
+          {name:'工业机器人', count:1, core:'600002.SH'}
+        ], phase:'早期观察', direct:2, count:2, members}]
       }})};
   }
   if (url.endsWith('/sentiment/overview')) {
@@ -56,6 +63,15 @@ window.addEventListener('load', async () => {
         radar.querySelector('img')) throw Error('radar state or escaping');
     radar.querySelector('summary').click();
     if (!radar.querySelector('li').offsetWidth) throw Error('radar expansion');
+    const theme = radar.querySelector('[data-theme="机器人"]');
+    theme.querySelector('button[data-branch="工业机器人"]').click();
+    const shown = theme.querySelectorAll('li:not([hidden])');
+    if (shown.length !== 1 || !shown[0].textContent.includes('600002.SH') ||
+        !shown[0].textContent.includes('其他方向 光通信') ||
+        !theme.textContent.includes('核心候选')) throw Error('segment filter');
+    theme.querySelector('button[data-branch=""]').click();
+    if (theme.querySelectorAll('li:not([hidden])').length !== 2 ||
+        radar.scrollWidth > radar.clientWidth + 1) throw Error('segment reset or overflow');
     radar.querySelector('[data-theme="__vendor"] summary').click();
     if (!radar.textContent.includes('热度 0') || !radar.textContent.includes('HTTP 明文'))
       throw Error('source data');
