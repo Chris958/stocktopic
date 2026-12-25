@@ -1,0 +1,78 @@
+name: CCW limit pool format
+on:
+  push:
+    branches: [codex/ccw-limit-check]
+    paths: [.github/workflows/ccw-limit-check.yml]
+permissions: {}
+jobs:
+  schema:
+    if: github.repository == 'Chris958/stocktopic' && github.ref == 'refs/heads/codex/ccw-limit-check'
+    environment: ccw-integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: No key on initial push
+        run: echo 'Schema validation on owner rerun only'
+      - name: Verify field names and row counts
+        if: github.triggering_actor == github.repository_owner && github.run_attempt != '1'
+        env:
+          CCW_API_KEY: ${{ secrets.CCW_API_KEY }}
+        shell: python
+        run: |
+          import http.client, os, json, re
+          from urllib.parse import urlsplit, parse_qs, unquote
+          key=os.environ.pop("CCW_API_KEY","")
+          if not key: raise SystemExit("no configured key")
+          def safe(word):
+              return bool(isinstance(word,str) and re.fullmatch("[A-Za-z_][A-Za-z_0-9]{0,35}|[一-龥]{1,16}",word) and not re.search("token|auth|secret|cookie|password|sign|user_id|key",word,re.I))
+          def show(v,depth=0):
+              if depth>4:return
+              if isinstance(v,list) and v:
+                  print('  '*depth,'count',len(v))
+                  if isinstance(v[0],list): print('width', len(v[0]))
+                  else: show(v[0],depth+1)
+              elif isinstance(v,dict):
+                  print('  '*depth,'fields',','.join(k for k in list(v)[:68] if safe(k)))
+                  for k in list(v)[:35]:
+                      if safe(k) and isinstance(v[k],(dict,list)) and v[k] and k not in ("headers","cookies"):
+                          print('  '*depth,'group',k)
+                          show(v[k],depth+1)
+          def check(page):
+              h=http.client.HTTPConnection("api.codingchangeworld.com",timeout=10)
+              h.request("GET","/api/v1/page/"+page+"/?mode=realtime",headers={"X-API-Key":key})
+              r=h.getresponse()
+              print(page,"http",r.status)
+              if r.status in (401,429):raise SystemExit('stopping')
+              if r.status!=200:return
+              raw=r.read(5000000).decode()
+              if key in raw:raise SystemExit('echo')
+              d=json.loads(raw)["data"]
+              show(d)
+              print("date",str(d.get("source_date") or d.get("date"))[:10] if re.fullmatch("[0-9-]{8,10}",str(d.get("source_date") or d.get("date"))) else "-")
+              seen=set()
+              def visit(obj,depth=0):
+                  if depth>4 or len(seen)>=5:return
+                  if isinstance(obj,list):
+                      for z in obj[:6]: visit(z,depth+1)
+                  if not isinstance(obj,dict):return
+                  for k,v in obj.items():
+                      if isinstance(v,(dict,list)): visit(v,depth+1)
+                      if k not in ("source_url","url") or not isinstance(v,str) or v in seen:continue
+                      seen.add(v)
+                      u=urlsplit(v)
+                      if not re.fullmatch(r"(?:[a-z0-9-]+\.)*(?:10jqka\.com\.cn|kaipanla\.com|longhuvip\.com)",u.hostname or ""):continue
+                      method=obj.get("method","GET")
+                      ok=(u.scheme=="https" and u.username is None and u.port in (443,None) and not u.fragment and key not in unquote(v))
+                      print("address",k,"https",ok,"method",method if method in ("GET","POST") else "other","params",','.join(i for i in parse_qs(u.query) if safe(i)))
+                      if not ok or method!="GET":continue
+                      c=http.client.HTTPSConnection(u.hostname,timeout=8)
+                      c.request("GET",u.path+("?"+u.query if u.query else ""),headers={"User-Agent":"Mozilla/5.0"})
+                      z=c.getresponse()
+                      print("upstream",z.status)
+                      if z.status==200:
+                          body=json.loads(z.read(5000000))
+                          show(body)
+              visit(d)
+          for page in ["thszt","kplzt"]:
+              try:check(page)
+              except Exception as e:print("format",type(e).__name__)
