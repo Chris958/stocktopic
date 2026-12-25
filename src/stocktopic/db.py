@@ -912,7 +912,7 @@ class Database:
         self, trade_date: str, quotes: Sequence[Quote],
         limits: dict[str, tuple[float | None, float | None]],
         history: dict[str, list[dict[str, Any]]] | None = None,
-        *, source: str = "local_rt_k_limit",
+        *, source: str = "local_rt_k_limit", details: dict | None = None,
     ) -> int:
         """Use observed prices and official daily limits when KPL is late/empty.
 
@@ -966,7 +966,12 @@ class Database:
                             window_start = before.isoformat(timespec="seconds")
                     except (KeyError, TypeError, ValueError):
                         pass
+                info = (details or {}).get(quote.code, {}) if board == "涨停" else {}
+                if info.get("first"):
+                    first = info["first"].replace(":", "")
+                    basis = "provider_reported"
                 raw = json.dumps({
+                    "limit_detail": info,
                     "source": source, "qualification": "official_daily_upper_limit",
                     "upper_limit": upper, "observed_high": quote.high,
                     "observed_at": observed.isoformat(timespec="seconds"),
@@ -984,9 +989,12 @@ class Database:
                     """
                     INSERT INTO kpl_events(trade_date,code,name,board_tag,themes_json,
                         limit_up_time,limit_reason,pct_change,realtime_pct_change,
-                        amount,raw_json,synced_at)
-                    VALUES (?,?,?,?,'[]',?,'',?,?,?,?,?)
+                        amount,raw_json,synced_at,last_limit_time)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(trade_date,code,board_tag) DO UPDATE SET
+                        themes_json=excluded.themes_json,
+                        limit_reason=excluded.limit_reason,
+                        last_limit_time=excluded.last_limit_time,
                         limit_up_time=excluded.limit_up_time,
                         pct_change=excluded.pct_change,
                         realtime_pct_change=excluded.realtime_pct_change,
@@ -995,8 +1003,11 @@ class Database:
                     WHERE json_extract(kpl_events.raw_json,'$.source')
                         IN ('local_rt_k_limit','local_board_limit')
                     """,
-                    (day, quote.code, quote.name, board, first, quote.pct_change,
-                     quote.pct_change, quote.amount, raw, observed.isoformat(timespec="seconds")),
+                    (day, quote.code, quote.name, board,
+                     json.dumps(info.get("tags", []), ensure_ascii=False),
+                     first, info.get("reason", ""), quote.pct_change, quote.pct_change,
+                     quote.amount, raw, observed.isoformat(timespec="seconds"),
+                     (info.get("last") or "").replace(":", "")),
                 )
         return len(selected)
 
@@ -1112,6 +1123,9 @@ class Database:
                 SELECT ranked.trade_date, ranked.code, ranked.name, ranked.board_tag,
                        ranked.themes_json, ranked.status, ranked.limit_up_time,
                        ranked.open_time, ranked.last_limit_time, ranked.limit_reason,
+                       json_extract(ranked.raw_json,'$.limit_detail.reason_source')
+                           AS reason_source,
+                       json_extract(ranked.raw_json,'$.limit_detail.reason_at') AS reason_at,
                        ranked.pct_change, ranked.realtime_pct_change, ranked.synced_at,
                        stocks.market,
                        COALESCE(json_extract(ranked.raw_json,'$.source'),

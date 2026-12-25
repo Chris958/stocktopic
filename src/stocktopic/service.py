@@ -866,6 +866,7 @@ class StockTopicService:
             "at": now.isoformat(timespec="seconds"), "status": status, "reason": reason,
             "slot": stats.get("slot"), "source": stats.get("source"),
             "date_verified": stats.get("date_verified", False),
+            "reason_audit": stats.get("reason_audit"),
             "fallback_reason": stats.get("fallback_reason"), "finished": stats.get("finished"),
         }
         self.database.set_metadata("board_pipeline", json.dumps(value))
@@ -901,14 +902,17 @@ class StockTopicService:
             if len(quotes) < max(2000, 0.95 * job["expected"]):
                 return self._board_status(now, job, "paused", "quote_coverage")
             self._board_status(now, job, "processing")
-            result = self.collect_once(captured, board_quotes=quotes)
+            details = {c: r["limit_detail"] for c, r in batch["rows"].items()
+                       if r.get("limit_detail") and r.get("limit") == 1}
+            result = self.collect_once(captured, board_quotes=quotes, details=details)
             self._board_status(now, job, result["status"])
             return result
         except Exception as exc:
             logger.warning("Board pipeline paused (%s)", type(exc).__name__)
             return self._board_status(now, {}, "paused", "pipeline_error")
 
-    def collect_once(self, now: datetime | None = None, *, board_quotes=None) -> dict[str, Any]:
+    def collect_once(self, now: datetime | None = None, *, board_quotes=None,
+                     details=None) -> dict[str, Any]:
         with self._collector_lock:
             started = self.clock.normalize(now or self.clock.china_now())
             compact = started.strftime("%Y%m%d")
@@ -1018,6 +1022,7 @@ class StockTopicService:
                 mainboard_touch_count = self.database.upsert_mainboard_limit_events(
                     compact, quotes, limits, history,
                     source="local_board_limit" if board else "local_rt_k_limit",
+                    details=details if board else None,
                 )
                 chinext_growth_count = 0  # Kept in service-run schema for old clients.
                 live_pool = {} if board else self.test_pool.update_realtime(
@@ -1992,6 +1997,10 @@ class StockTopicService:
                 "tushare_rt_k_enabled": self.settings.tushare_rt_k_enabled,
                 "observation_interval_seconds": 60,
                 "board_quotes_enabled": self.settings.board_quotes_enabled,
+                "ccw_limit_pool_enabled": bool(
+                    board and self.settings.radar_enabled and self.settings.ccw_radar_enabled
+                    and self.settings.ccw_api_key and self.settings.ccw_limit_pool_enabled
+                ),
                 "ccw_radar": bool(self.settings.radar_enabled and self.settings.ccw_api_key
                                   and self.settings.ccw_radar_enabled),
                 "openai": self.explainer.enabled,

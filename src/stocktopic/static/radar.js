@@ -3,13 +3,16 @@
   const esc = escapeHtml;
   const states = {disabled:'已关闭', waiting:'等待数据', close:'收盘复盘', live:'盘中涨停池',
     unverified:'源时间待核实', stale:'历史快照 · 已停止更新'};
-  const names = {fplztyy:'复盘啦原因', board:'主板行情与当日限价', ths_hot:'同花顺热榜', limit_list_d:'Tushare 涨停',
+  const names = {thszt:'同花顺涨停', kplzt:'开盘啦', kplzt_xgb:'选股宝解析（开盘啦补充）',
+    fplztyy:'复盘啦原因', board:'主板行情与当日限价', ths_hot:'同花顺热榜', limit_list_d:'Tushare 涨停',
     sentiment_inputs:'本地收盘', filter:'主板校验'};
   const errors = {http_404:'尚未发布', https_required:'传输协议未获允许',
     tls_error:'TLS 连接失败', invalid_certificate:'证书校验失败', timeout:'超时',
     connection_failed:'连接失败', provider_error:'上游返回异常', not_json:'响应格式异常',
     no_current_themes:'无当日数据', redirect_blocked:'已阻止重定向', unavailable:'暂不可用', unverified:'未通过', rate_store_unavailable:'无法读写限流记录',
     wrong_date:'日期不符', time_unverified:'时间待核实', stale:'过期', adapter_required:'需源站适配',
+    source_format:'源站格式异常', group_unavailable:'分组缺失', source_error:'源站异常',
+    incomplete_page:'分页不完整', unsafe_source:'源地址未通过校验', source_http_429:'源站限流',
     http_401:'鉴权失败', http_403:'权限不足', http_429:'限流', empty_unverified:'返回空表'};
   let pending = false, generation = 0, previous = '';
   function member(m, i) {
@@ -17,6 +20,7 @@
       m.height && (m.verified ? '逐日核验' : '来源标注'), m.conflict && '高度有分歧',
       m.time && m.time + ' 涨停', m.opens != null && ('开板 ' + m.opens + ' 次'),
       m.rank && ('热榜 #' + m.rank), m.evidence, m.sources.map(k => names[k] || k).join(' / ')];
+    if (m.detail?.reason) facts.push((names[m.detail.reason_source] || '原因') + ' · ' + m.detail.reason);
     const q = m.quote;
     if (q) {
       facts.push('最新 ' + q.price + ' 元', '涨跌 ' + q.change_percent + '%');
@@ -101,6 +105,50 @@
     return html + '<p>连板基因取此前 ' + esc(m.history_days) +
       ' 个本地收盘样本日内至少 4 连板的记录。分数仅用于观察，未经胜率回测。</p></section>';
   }
+  function reasonPanel(s) {
+    if (s?.reason_review) {
+      const checks = s.reason_review;
+      const counts = key => checks.filter(r => r.state === key).length;
+      return '<details data-theme="__review"><summary><b>复盘啦 · 盘后核对</b><span>按原文对照 · 不修改盘中记录</span>' +
+        '<strong>' + counts('same') + ' 相同 · ' + counts('different') + ' 差异 · ' + counts('missing') +
+        ' 补充</strong></summary><ol>' + checks.map(r => '<li><b>' + esc(r.code) + '</b>' +
+        '<span>盘中　' + esc(r.before || '未采到') + '</span><span>盘后　' + esc(r.after) +
+        '</span></li>').join('') + '</ol></details>';
+    }
+    const a = s?.reason_audit;
+    if (!a) return '';
+    if (a.sealed == null) return '<p class="radar-warn">本分钟涨停原因暂不可用，仅保留行情。</p>';
+    const details = s.limit_details || {};
+    const timeline = s.reason_changes || [];
+    const fmt = v => v == null ? '—' : Number(v).toLocaleString('zh-CN', {maximumFractionDigits:2});
+    const clock = v => v ? v.slice(11,19) : '—';
+    const codes = Object.keys(details).sort((c,d) =>
+      (details[c].first || '99').localeCompare(details[d].first || '99'));
+    const items = codes.map(code => {
+      const d = details[code];
+      const history = timeline.filter(r => r.code === code);
+      const source = names[d.reason_source] || '待补充';
+      const facts = d.source === 'board' ? ['仅本机封板，缺少可核对的原因数据'] : ['首封 ' + (d.first || '—'), '末封 ' + (d.last || '—'), d.shape, d.high_days,
+        '开板 ' + fmt(d.opens) + ' 次', '封单额 ' + fmt(d.order_amount), '封单量 ' + fmt(d.order_volume)];
+      if (d.source === 'thszt') facts.push('最新价 ' + fmt(d.price), '涨幅 ' + fmt(d.change_rate) + '%',
+        '换手 ' + fmt(d.turnover) + '%', '流通市值 ' + fmt(d.float_cap),
+        '近一年封板率 ' + (d.seal_rate == null ? '—' : fmt(d.seal_rate * 100) + '%'));
+      if (d.board_name) facts.push('开盘啦板块 ' + d.board_name);
+      return '<li><b>' + esc(d.name) + '</b> <small>' + esc(code) + '</small>' +
+        '<span>' + esc(facts.filter(Boolean).join(' · ')) + '</span>' +
+        '<p>' + esc(source) + '　' + esc(d.reason || '暂未收录涨停原因') + '</p>' +
+        (d.first_seen ? '<small>首次采到 ' + esc(clock(d.first_seen)) + '</small>' : '') +
+        (history.length > 1 ? '<span>原因变更　' + history.map(r => esc(clock(r.seen_at) + ' ' +
+          (names[r.source] || r.source) + ' ' + r.reason)).join(' → ') + '</span>' : '') + '</li>';
+    }).join('');
+    return '<details data-theme="__limits"><summary><b>涨停原因与封板数据</b><span>' +
+      esc(s.slot) + ' · 主板已封 ' + esc(a.sealed) + ' 只 · 匹配 ' + esc(a.matched) +
+      ' 只</span><strong>原因 ' + esc(a.with_reason) + ' / ' + esc(a.sealed) +
+      '</strong></summary><p>同花顺独有 ' + esc(a.ths_only) + ' · 本机独有 ' +
+      esc(a.board_only) + ' · 价格冲突 ' + esc(a.price_conflicts) + ' · 备用解析补充 ' +
+      esc(a.filled) + '。封单和市值按源值展示。首次采到时间为本机时间。</p>' +
+      (items ? '<ol>' + items + '</ol>' : '<p>本分钟没有通过交叉核验的个股。</p>') + '</details>';
+  }
   function render(r) {
     const s = r.snapshot;
     root.hidden = !states[r.state] || r.state === 'disabled';
@@ -121,7 +169,7 @@
         s.themes.slice(5).map((t,i)=>theme(t,i+5)).join('') + '</details>' : '') :
       '<p>' + (s ? '当前快照中没有至少两只涨停股的共同方向。' : '尚无可核验的涨停池。') + '</p>';
     root.innerHTML = '<header><h3>热门题材 · 板块龙头候选</h3><b>' + esc(states[r.state]) +
-      '</b></header><p>' + esc(timing) + '</p>' + transport + warning + window.boardPanel(r.board, true) + minutePanel(r.minute) + list +
+      '</b></header><p>' + esc(timing) + '</p>' + transport + warning + window.boardPanel(r.board, true) + minutePanel(r.minute) + list + reasonPanel(s) +
       providerThemes(r.market?.tck) + heatPanel(r.heat) + '<footer>' +
       esc(sources) + '<p>' + (r.ccw_active ? 'CCW 盘中已启用' + (r.transport === 'https' ? ' · HTTPS' : '') : 'CCW 盘中未启用') +
       (r.backup ? ' · 日线备源已启用' : '') + ' · 本机今日请求 ' + esc(r.calls) + ' 次' +

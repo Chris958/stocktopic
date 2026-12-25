@@ -29,6 +29,10 @@ window.fetch = async url => {
         {name:'人形机器人',count:2,stocks:[{rank:3,name:'示例'}]}]},
       job:{ok:false, sources:{board:'stale'}}, snapshot:{
         day:'20261221', slot:'10:05', pool_size:2,
+        reason_audit:{sealed:2, matched:1, with_reason:1, filled:0,
+          ths_only:0,board_only:1,price_conflicts:0},
+        limit_details:{'600001.SH':{name:'示例',source:'thszt',reason_source:'thszt',
+          reason:'<img src=x>测试原因',opens:0,order_amount:5000000,seal_rate:0.5}},
         themes:[{name:'机器人', phase:'早期观察', direct:2, count:2, members}]
       }})};
   }
@@ -57,6 +61,9 @@ window.addEventListener('load', async () => {
       throw Error('source data');
     radar.querySelector('[data-theme="__heat"] summary').click();
     if (!radar.textContent.includes('#3 示例')) throw Error('heat feed');
+    radar.querySelector('[data-theme="__limits"] summary').click();
+    if (!radar.textContent.includes('开板 0 次') || !radar.textContent.includes('测试原因') ||
+        !radar.textContent.includes('近一年封板率 50%')) throw Error('limit reason');
     const panel = document.getElementById('sentimentOverview');
     if (!panel.offsetWidth || !panel.textContent.includes('2026-12-18 收盘')
         || !panel.textContent.includes('2026-12-21 数据待补')

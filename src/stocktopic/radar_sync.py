@@ -6,6 +6,7 @@ import zlib
 from datetime import datetime, timedelta
 
 from .ccw_market import read_market, sample
+from .limit_reasons import close_check, history
 from .market_clock import MarketClock
 from .minute_clock import MAX_AGE, minute_slot, run_minutes
 from .providers.ccw import REQUESTS_PER_SECOND, CCWError, Client, transport
@@ -130,6 +131,8 @@ def collect(db, provider, client, day, slot, now, watch=None, enrich=False):
         status[key] = "unverified"
     data.update(day=day, slot=slot, captured=now.isoformat(timespec="seconds"),
                 timestamp=stamp, hot_time=hot_time, sources=status)
+    if "fplztyy" in sources and status.get("fplztyy") == "ok":
+        close_check(db, data, sources["fplztyy"], now)
     return data, status
 
 
@@ -214,6 +217,14 @@ def publish_board(db, stats, rows):
     hot = (watch.get("day"), watch.get("slot")) == (day, slot) and not watch.get("delayed")
     sealed = [{"ts_code": code, "close": row["price"], "trade_date": day}
               for code, row in rows.items() if row["limit"] == 1]
+    details = {}
+    for member in sealed:
+        code = member["ts_code"]
+        item = rows[code].get("limit_detail")
+        if item:
+            details[code] = item
+            member.update(first_time=item.get("first"), open_times=item.get("opens"),
+                          limit_times=item.get("high_days"), limit_detail=item)
     if sealed:
         data = discover(db, day, {"board": sealed}, watch.get("ranks", {}) if hot else {},
                         finished.strftime("%H:%M:%S"))
@@ -224,6 +235,11 @@ def publish_board(db, stats, rows):
     data.update(day=day, slot=slot, captured=stats["finished"], timestamp=stamp,
                 hot_time=watch.get("time") if hot else None, board_source=source,
                 sources={"board": "ok" if stamp else "time_unverified"})
+    if "reason_audit" in stats:
+        for code in data["pool_codes"]:
+            details.setdefault(code, {"name": rows[code]["name"], "source": "board"})
+        data.update(reason_audit=stats["reason_audit"], limit_details=details)
+        data["sources"].update(stats["reason_audit"]["status"])
     with db.connect() as con:
         con.execute("INSERT OR REPLACE INTO radar_snapshots VALUES (?,?,?)",
                     (day, slot, json.dumps(data, ensure_ascii=False)))
@@ -247,6 +263,8 @@ def read(db, cfg, day=None, now=None):
             (int(now.timestamp()),),
         ).fetchone()
     data = json.loads(row[0]) if row else None
+    if data and data.get("limit_details"):
+        data["reason_changes"] = history(db, data["day"], until=data["slot"])
     job = json.loads(db.get_metadata(STATUS) or "{}")
     active = bool(cfg.radar_enabled and cfg.ccw_radar_enabled and cfg.ccw_api_key)
     if not data:

@@ -31,6 +31,7 @@ from .dashboard_diagnostics import (
     DashboardTimingRoute,
 )
 from .feishu import redact_feishu_webhook
+from .limit_reasons import history as reason_history
 from .mood_comparison import read_comparison
 from .radar_sync import read as read_radar
 from .radar_sync import run_radar
@@ -182,6 +183,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/health")
     async def health():
         return await asyncio.to_thread(service.health)
+
+    @app.get("/api/v1/limit-reasons")
+    async def limit_reasons(day: str = Query(..., pattern=r"^[0-9]{8}$"),
+                            code: str | None = Query(None, pattern=r"^[0-9]{6}[.](SH|SZ)$")):
+        changes = await asyncio.to_thread(reason_history, service.database, day, code)
+        return {"day": day, "code": code, "changes": changes}
 
     @app.get("/api/v1/radar")
     async def radar_snapshot(day: str | None = Query(None, pattern=r"^[0-9]{8}$")):

@@ -153,3 +153,36 @@ def test_board_setting_disables_legacy_rt_k(monkeypatch):
     monkeypatch.setenv("TUSHARE_RT_K_ENABLED", "true")
     monkeypatch.setenv("STOCKTOPIC_RT_K_OPT_IN", "true")
     assert not Settings.from_env(require_secrets=False).tushare_rt_k_enabled
+
+
+def test_confirmed_reason_enters_radar_and_formal_events(market):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+
+    from stocktopic.radar_sync import read
+
+    app, rows = market
+    app.settings = replace(app.settings, ccw_radar_enabled=True, ccw_api_key="offline",
+                           ccw_limit_pool_enabled=True)
+    scan(app, rows, NOW)
+    at = NOW + timedelta(minutes=1)
+    rows[0]["f6"] += 2000
+    feed = dict(thszt={r["f12"] + ".SH": dict(
+        source="thszt", reason="减速器", price=11, first="09:37:25", last="09:50:18",
+        high_days="4天3板", opens=1, seen_at=at.isoformat()) for r in rows[:4]},
+        status={"thszt": "ok"}, kplzt={})
+    with (patch.object(board, "fetch_pool", return_value=feed),
+          patch.object(board, "tcp_pages", return_value=[rows]),
+          patch.object(app.clock, "china_now", return_value=at),
+          ThreadPoolExecutor(max_workers=1) as executor):
+        board.tick(app.database, app.settings, at, executor=executor)
+        assert app.consume_board(at)["status"] == "success"
+    result = read(app.database, app.settings, now=at)["snapshot"]
+    assert result["reason_audit"]["with_reason"] == 4
+    assert result["themes"][0]["direct"] == 4
+    assert result["themes"][0]["height"] is None
+    event = app.database.limit_touch_events(DAY)[0]
+    assert event["limit_reason"] == "减速器" and event["reason_source"] == "thszt"
+    assert event["themes"] and event["limit_up_time"] == "093725"
+    assert event["last_limit_time"] == "095018"
+    app.provider.realtime_quotes.assert_not_called()
