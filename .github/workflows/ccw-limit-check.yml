@@ -72,6 +72,8 @@ jobs:
                       if z.status==200:
                           body=json.loads(z.read(5000000))
                           show(body)
+                          if isinstance(body,dict) and isinstance(body.get("data"),dict):
+                              print("count", {k:v for k,v in body["data"].items() if k in ("total","page","count","limit","page_size") and isinstance(v,int) and v<100000})
               visit(d)
           for page in ["thszt","kplzt"]:
               try:check(page)
