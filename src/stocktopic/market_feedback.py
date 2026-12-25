@@ -59,7 +59,8 @@ def latest_boards(con, day: str, *, completed: bool = False) -> dict:
     for row in con.execute(
         "SELECT code,board_tag,status,synced_at FROM kpl_events "
         "WHERE trade_date=? AND board_tag IN ('涨停','炸板','跌停') "
-        "AND (NOT ? OR COALESCE(json_extract(raw_json,'$.source'),'')!='local_rt_k_limit') "
+        "AND (NOT ? OR COALESCE(json_extract(raw_json,'$.source'),'') "
+        "NOT IN ('local_rt_k_limit','local_board_limit')) "
         "ORDER BY synced_at DESC,CASE board_tag WHEN '跌停' THEN 0 WHEN '炸板' THEN 1 ELSE 2 END",
         (date_forms(day)[0], completed),
     ):

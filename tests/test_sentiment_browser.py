@@ -19,7 +19,7 @@ const samples = __SAMPLES__;
 window.fetch = async url => {
   if (url.endsWith('/radar')) {
     const members = ['600001.SH','600002.SH'].map(code => ({
-      name:'<img src=x>', code, sources:['clszt'], height:2, verified:true, evidence:'涨停原因'
+      name:'<img src=x>', code, sources:['board'], height:2, verified:true, evidence:'涨停原因'
     }));
     return {ok:true, json:async () => ({state:'stale', ccw_active:true, calls:5,
       requests_per_second:9,
@@ -27,7 +27,7 @@ window.fetch = async url => {
         items:[{name:'示例题材',heat:0,limit_up:0,time:'10:00:00'}]}},
       heat:{day:'20261221', time:'10:00:00', groups:[
         {name:'人形机器人',count:2,stocks:[{rank:3,name:'示例'}]}]},
-      job:{ok:false, sources:{clszt:'stale'}}, snapshot:{
+      job:{ok:false, sources:{board:'stale'}}, snapshot:{
         day:'20261221', slot:'10:05', pool_size:2,
         themes:[{name:'机器人', phase:'早期观察', direct:2, count:2, members}]
       }})};

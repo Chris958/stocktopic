@@ -17,8 +17,8 @@ from email.utils import parsedate_to_datetime
 from ..http import TLS_CONTEXT
 from ..market_clock import MarketClock
 
-PAGES = {"trade_days", "trade_day", "rx", "m5", "clszt", "fplztyy", "scqx",
-         "jcgsyd", "dcag", "ag", "thsag", "clsag", "ggdd", "ggwt", "ggjj", "tck"}
+PAGES = {"trade_days", "trade_day", "rx", "m5", "fplztyy", "scqx",
+         "jcgsyd", "dcag", "ag", "thsag", "ggdd", "ggwt", "ggjj", "tck"}
 
 
 VENDOR_HTTP = "http://api.codingchangeworld.com/api/v1/page"
@@ -105,7 +105,7 @@ def request_slot(cfg):
 def preflight(cfg):
     """Probe a public endpoint without credentials, including on initial setup."""
     transport(cfg)
-    url = cfg.ccw_base_url + "/clszt/?mode=realtime"
+    url = cfg.ccw_base_url + "/scqx/?mode=realtime"
     try:
         with request_slot(cfg):
             handle = opener().open(urllib.request.Request(url), timeout=6)
@@ -273,7 +273,7 @@ class Client:
                 raise CCWError("wrong_date")
         return data
 
-    def pool(self, day, now=None, key="clszt", *, close_today=False):
+    def pool(self, day, now=None, key="fplztyy", *, close_today=False):
         # Today's closing report is published in realtime mode, but its timestamp
         # is a publication time, not an intraday quote subject to the 10-minute TTL.
         args = {"mode": "realtime"} if now or close_today else {

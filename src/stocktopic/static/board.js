@@ -17,7 +17,7 @@
   window.boardPanel = (data, compact = false) => {
     if (!data || data.state === 'disabled') return '';
     const {job = {}, snapshot: s} = data;
-    const route = job.source || s?.source || data.source;
+    const route = s?.source || job.source || data.source;
     const tcp = route === 'dcag_tcp';
     const source = tcp ? '东财 dcag · TCP' :
       route === 'dcag_clist_https' ? 'dcag · 东财 HTTPS' : '东财独立 HTTPS';
@@ -27,7 +27,11 @@
       when + '</b>' + badge + '</div>';
     if (tcp) {
       html += '<p>东财 dcag · TCP' + (s ? ' · 本机采集完成 ' + esc(s.finished.slice(11,19)) : '') +
-        ' · 源站未提供行情时间，仅供观察</p>';
+        ' · 源站未提供行情时间，按本机时间标记</p>';
+    }
+    if (job.fallback_reason) {
+      html += '<p class="radar-warn">TCP ' + esc(errors[job.fallback_reason] || job.fallback_reason) +
+        ' · 本批尝试使用东财 HTTPS 备援</p>';
     }
     if (job.error) {
       html += '<p class="radar-warn">' + esc(job.slot) + ' ' + esc(errors[job.error] || job.error) +

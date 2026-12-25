@@ -37,7 +37,9 @@ def anchor_node(nodes: list[dict[str, Any]], events: dict[str, dict]) -> str:
 
 
 def _launch_minutes(event: dict) -> float | None:
-    if event.get("limit_time_basis") in {"first_observed_5m", "daily_high_time_unknown"}:
+    if event.get("limit_time_basis") in {
+        "first_observed_1m", "first_observed_5m", "daily_high_time_unknown",
+    }:
         return None  # A cumulative-high snapshot cannot establish its launch time.
     return minutes(event.get("limit_up_time"))
 
