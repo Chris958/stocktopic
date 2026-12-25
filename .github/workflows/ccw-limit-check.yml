@@ -74,17 +74,24 @@ jobs:
                       print("address",k,"https",ok,"method",method if method in ("GET","POST") else "other","params",','.join(i for i in parse_qs(u.query) if safe(i)))
                       if not ok or method!="GET":continue
                       c=http.client.HTTPSConnection(u.hostname,timeout=8)
-                      c.request("GET",u.path+("?"+u.query if u.query else ""),headers={"User-Agent":"Mozilla/5.0"})
+                      ua=(d.get("headers") or {}).get("User-Agent","Mozilla/5.0")
+                      if not isinstance(ua,str) or not re.fullmatch('[ -~]{1,256}',ua) or key in ua:ua="Mozilla/5.0"
+                      print("fields headers", [k for k in (d.get("headers") or {}) if k in ("User-Agent","Accept","Referer","Content-Type")])
+                      c.request("GET",u.path+("?"+u.query if u.query else ""),headers={"User-Agent":ua})
                       z=c.getresponse()
                       print("upstream",z.status)
                       if z.status==200:
                           body=json.loads(z.read(5000000))
-                          show(body)
+                          if "info" in body: show(body)
+                          if isinstance(body.get("data"),list):
+                              a=body["data"]
+                              print("fields xgb",len(a),sum(bool((x.get("surge_reason") or {}).get("stock_reason")) for x in a),{k:type(a[0].get(k)).__name__ for k in ("symbol","first_limit_up","last_limit_up")},[len(str(a[0].get(k))) for k in ("symbol","first_limit_up","last_limit_up")])
                           if page=="thszt":
                               a=body["data"]["info"]
                               print("fields pagination",fmt(body["data"]["page"]),"day",str(body["data"].get("date"))[:10] if re.fullmatch('[0-9-]+',str(body["data"].get("date"))) else "other")
                               print("fields types",[(k,type(a[0].get(k)).__name__,len(str(a[0].get(k))),sum(bool(str(x.get(k) or "").strip()) for x in a)) for k in ("reason_type","first_limit_up_time","last_limit_up_time","latest","turnover_rate","limit_up_type","change_rate","order_amount","limit_up_suc_rate")])
-                              print("fields status",fmt(body.get("status_code")))
+                              print("fields types",[(k,{type(x.get(k)).__name__ for x in a}) for k in ["reason_type","code","open_num","order_volume","high_days"]])
+                              print("fields status",fmt(body.get("status_code")), "percent_like",sum(float(x.get("change_rate") or 0)>1 for x in a),"turnover_gt_one",sum(float(x.get("turnover_rate") or 0)>1 for x in a),"success_gt_one",sum(float(x.get("limit_up_suc_rate") or 0)>1 for x in a))
                           if page=="kplzt":
                               for t in ('list','List','data'):
                                   if isinstance(body.get(t),list):
