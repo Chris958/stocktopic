@@ -2,7 +2,6 @@ name: CCW limit pool format
 on:
   push:
     branches: [codex/ccw-limit-check]
-    paths: [.github/workflows/ccw-limit-check.yml]
 permissions: {}
 jobs:
   schema:
@@ -29,7 +28,7 @@ jobs:
               if depth>4:return
               if isinstance(v,list) and v:
                   print('  '*depth,'count',len(v))
-                  if isinstance(v[0],list): print('width', len(v[0]))
+                  if isinstance(v[0],list): print('width', len(v[0]), 'types',','.join(type(a).__name__ for a in v[0][:38]))
                   else: show(v[0],depth+1)
               elif isinstance(v,dict):
                   print('  '*depth,'fields',','.join(k for k in list(v)[:68] if safe(k)))
@@ -63,6 +62,7 @@ jobs:
                       if not re.fullmatch(r"(?:[a-z0-9-]+\.)*(?:10jqka\.com\.cn|kaipanla\.com|longhuvip\.com)",u.hostname or ""):continue
                       method=obj.get("method","GET")
                       ok=(u.scheme=="https" and u.username is None and u.port in (443,None) and not u.fragment and key not in unquote(v))
+                      print("paging",[(i,num[0]) for i,num in parse_qs(u.query).items() if i in ('page','pageSize','pagesize','limit','offset','page_size','size','page_no') and num[0].isdigit() and len(num[0])<=5])
                       print("address",k,"https",ok,"method",method if method in ("GET","POST") else "other","params",','.join(i for i in parse_qs(u.query) if safe(i)))
                       if not ok or method!="GET":continue
                       c=http.client.HTTPSConnection(u.hostname,timeout=8)
