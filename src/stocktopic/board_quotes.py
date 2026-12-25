@@ -1,4 +1,4 @@
-"""Separate research snapshots. No writes to the formal quote, theme or order tables."""
+"""Single board producer. Publish complete snapshots before downstream consumption."""
 from __future__ import annotations
 
 import json
@@ -15,6 +15,7 @@ from .minute_research import pulse, research
 from .providers.board import identity, pages, profile, quote, route
 from .providers.ccw import CCWError, Client
 from .providers.dcag_codec import tcp_pages
+from .radar_sync import publish_board
 
 logger = logging.getLogger(__name__)
 MIN_COUNT = 2000
@@ -112,7 +113,7 @@ def _previous(con, day, slot):
 
 def pair_minute(db, cfg, day, slot):
     """Called after each independent commit. The second finisher has both snapshots."""
-    if not (cfg.radar_enabled and cfg.ccw_radar_enabled and cfg.board_quotes_enabled
+    if not (cfg.radar_enabled and cfg.board_quotes_enabled
             and cache_path(db, cfg).is_file()):
         return
     try:
@@ -134,7 +135,9 @@ def pair_minute(db, cfg, day, slot):
             stats = json.loads(current[0])
             if "motion" not in stats:
                 return
-            _, prior = _previous(cache, day, slot)
+            last, prior = _previous(cache, day, slot)
+            if last.get("source") != stats["source"]:
+                prior, prev = {}, None
             data = research(db, stats, json.loads(zlib.decompress(current[1])),
                             json.loads(radar[0]), prior, json.loads(prev[0]) if prev else {})
             if data:
@@ -149,7 +152,8 @@ def read_pair(db, cfg, board, radar, now=None):
     snap = board.get("snapshot")
     pool = radar.get("snapshot")
     if (not snap or not pool or not snap.get("motion")
-            or snap["day"] != pool["day"] or radar["state"] not in ("live", "unverified")
+            or pool.get("primary") != "board" or snap["day"] != pool["day"]
+            or radar["state"] not in ("live", "unverified")
             or board["state"] not in ("live", "unverified", "collecting")):
         return None
     now = MarketClock.normalize(now or MarketClock.china_now())
@@ -202,29 +206,41 @@ def tick(db, cfg, now=None):
         universe = db.active_stock_map()
         if len(universe) < MIN_COUNT:
             raise CCWError("universe_incomplete")
-        if cfg.board_source == "dcag_tcp":
-            stats.update(dcag={"form": "tcp"}, date_verified=False, retries=0)
-            stream = tcp_pages(cfg.dcag_plan, progress=stats)
-        else:
-            if not stats.get("dcag") and cfg.ccw_radar_enabled and cfg.ccw_api_key:
-                stats["dcag"] = profile(Client(cfg, db))
-            stats["source"] = route(stats.get("dcag", {}))
-            stream = pages(stats["source"], progress=stats)
         limits = db.daily_limit_map(started.date().isoformat())
-        # A later page can legitimately be more than 60s newer than the first.
-        # Evaluate the whole batch at arrival, still enforcing the 10-minute TTL.
-        batches = []
-        for batch in stream:
-            batches.append(batch)
-            stats["pages"] = len(batches)
-        finished = MarketClock.normalize(now or MarketClock.china_now())
-        rows = summarize(universe, limits, batches, finished, stats)
+
+        def fetch():
+            if stats["source"] == "dcag_tcp":
+                stats.update(dcag={"form": "tcp"}, date_verified=False, retries=0)
+                stream = tcp_pages(cfg.dcag_plan, progress=stats)
+            else:
+                if not stats.get("fallback_reason"):
+                    if not stats.get("dcag") and cfg.ccw_radar_enabled and cfg.ccw_api_key:
+                        stats["dcag"] = profile(Client(cfg, db))
+                    stats["source"] = route(stats.get("dcag", {}))
+                stream = pages(stats["source"], progress=stats)
+            batches = list(stream)
+            end = MarketClock.normalize(now or MarketClock.china_now())
+            return end, summarize(universe, limits, batches, end, stats)
+
+        try:
+            finished, rows = fetch()
+        except CCWError as exc:
+            if not (cfg.board_fallback_enabled and stats["source"] == "dcag_tcp"
+                    and str(exc) in {"tcp_timeout", "tcp_connection_failed", "tcp_short_frame",
+                                     "partial_page", "total_changed", "low_coverage"}
+                    and minute_slot(now or MarketClock.china_now()) == slot):
+                raise
+            # No credentials, no mixed pages, no retry on auth/rate/security failures.
+            stats.update(source="eastmoney_https", fallback_reason=str(exc), retries=0)
+            finished, rows = fetch()
         if (not active(finished) or finished.date() != started.date()
                 or (stats["date_verified"] and finished.timestamp() - stats["oldest"] > 600)
                 or (finished - started).total_seconds() > 180):
             raise CCWError("expired")
         with closing(open_cache(db, cfg)) as con:
             old, prior = _previous(con, day, slot)
+        if old.get("source") != stats["source"]:
+            old, prior = {}, {}
         pulse(rows, stats, prior, old)
         stats.update(state="ok", finished=finished.isoformat(timespec="seconds"),
                      elapsed=round((finished-started).total_seconds(), 1))
@@ -240,7 +256,9 @@ def tick(db, cfg, now=None):
         con.execute("UPDATE scans SET summary=?,payload=? WHERE day=? AND slot=?",
                     (json.dumps(stats), payload, day, slot))
     if payload:
-        pair_minute(db, cfg, day, slot)
+        if cfg.radar_enabled:
+            publish_board(db, stats, rows)
+            pair_minute(db, cfg, day, slot)
 
 
 def read(db, cfg, now=None, *, include_rows=False):

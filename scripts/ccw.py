@@ -94,11 +94,11 @@ def configure(cfg, db, args, values):
     params = {"mode": "history", "date": date.fromisoformat(prior).isoformat()} if prior else {
         "mode": "realtime"
     }
-    data = client.get("clszt", params, day=prior or None, validating=True)
+    data = client.get("fplztyy", params, day=prior or None, validating=True)
     rows = table_rows(data)
     if not any(("代码" in r or "stock_code" in r) and "涨停原因" in r for r in rows):
         raise CCWError("missing_pool_fields")
-    print("财联社涨停样本校验通过", params["mode"], "记录数", len(rows))
+    print("复盘啦涨停样本校验通过", params["mode"], "记录数", len(rows))
     write_updates({
         "CCW_API_KEY": key, "CCW_BASE_URL": chosen.ccw_base_url,
         "CCW_ALLOW_HTTP": str(plain).lower(), "CCW_RADAR_ENABLED": "true",
@@ -110,7 +110,7 @@ def configure(cfg, db, args, values):
         con.execute("DELETE FROM ccw_pauses WHERE reason IN ('http_401','http_403')")
         con.execute("UPDATE ccw_usage SET blocked=0 WHERE day=?",
                     (date.fromisoformat(today).isoformat(),))
-        con.execute("DELETE FROM metadata WHERE key='radar_job_v1'")
+        con.execute("DELETE FROM metadata WHERE key='radar_job_v2'")
 
 
 def status(cfg):
@@ -252,7 +252,7 @@ def activate_tcp(cfg, db):
     print("配置备份", dest)
     write_updates({"STOCKTOPIC_BOARD_SOURCE": "dcag_tcp", "STOCKTOPIC_BOARD_QUOTES": "true",
                    "STOCKTOPIC_DCAG_PLAN": json.dumps(asdict(plan), separators=(",", ":"))})
-    print("已固定 dcag TCP 参数。仅在交易时段采集，失败不回退到 HTTPS。")
+    print("已固定 dcag TCP 参数。HTTPS 备援由 STOCKTOPIC_BOARD_FALLBACK 控制。")
 
 
 def main():
@@ -260,9 +260,9 @@ def main():
     parser.add_argument("action", choices=["configure", "probe", "disable", "check", "status",
                                             "board-check", "profiles", "board-audit",
                                             "activate-tcp"])
-    parser.add_argument("--page", choices=["clszt", "dcag", "scqx", "rx", "fplztyy", "m5",
-                                           "ag", "thsag", "clsag", "trade_days", "tck"],
-                        default="clszt")
+    parser.add_argument("--page", choices=["dcag", "scqx", "rx", "fplztyy", "m5",
+                                           "ag", "thsag", "trade_days", "tck"],
+                        default="fplztyy")
     parser.add_argument("--date", type=date.fromisoformat)
     parser.add_argument("--backup", action="store_true")
     parser.add_argument("--http", action="store_true", help="仅在本机确认明文风险后启用")
@@ -297,7 +297,7 @@ def main():
     if args.action in ("board-check", "profiles"):
         client = Client(cfg, db)
         if args.action == "profiles":
-            for index, key in enumerate(("dcag", "thsag", "clsag", "ag")):
+            for index, key in enumerate(("dcag", "thsag", "ag")):
                 if index:
                     time.sleep(3)
                 result = profile(client, key)

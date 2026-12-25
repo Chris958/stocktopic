@@ -34,7 +34,8 @@ class MinuteTests(unittest.TestCase):
         with self.db.connect() as con:
             con.execute("INSERT INTO trading_calendar VALUES(?,1,'20261222','')", (DAY,))
             for code in CODES:
-                con.execute("INSERT INTO stocks(code,name,updated_at) VALUES(?, '测试', '')",
+                con.execute("INSERT INTO stocks(code,name,industry,updated_at) "
+                            "VALUES(?, '测试', '机器人', '')",
                             (code,))
             bars = {c: [0, 0, False] for c in CODES}
             con.execute("INSERT INTO sentiment_inputs VALUES('20261222',?, '{}')",
@@ -76,7 +77,7 @@ class MinuteTests(unittest.TestCase):
             board.tick(self.db, self.cfg, NOW)
             board.tick(self.db, self.cfg, NOW.replace(second=45))
             radar.tick(self.db, self.provider, self.cfg, NOW.replace(second=45))
-            self.assertEqual((pool.call_count, fetch.call_count, sample.call_count), (1, 1, 1))
+            self.assertEqual((pool.call_count, fetch.call_count, sample.call_count), (0, 1, 1))
             first, pair = self.snap(NOW)
             self.assertEqual(first["state"], "unverified")
             self.assertEqual(first["snapshot"]["motion"]["state"], "baseline")
@@ -90,7 +91,7 @@ class MinuteTests(unittest.TestCase):
             self.rows[2].update(f2=10.5, f3=5, f6=999)
             board.tick(self.db, self.cfg, next_time)
             radar.tick(self.db, self.provider, self.cfg, next_time)
-            self.assertEqual((pool.call_count, fetch.call_count, sample.call_count), (2, 2, 2))
+            self.assertEqual((pool.call_count, fetch.call_count, sample.call_count), (0, 2, 2))
             self.assertEqual(self.provider.call.call_count, 2)
             second, pair = self.snap(next_time)
             self.assertEqual(pair["slot"], "10:17")
@@ -125,6 +126,12 @@ class MinuteTests(unittest.TestCase):
               patch.object(board, "tcp_pages", return_value=[self.rows])):
             board.tick(self.db, self.cfg, NOW)
             radar.tick(self.db, self.provider, self.cfg, NOW)
+            with self.db.connect() as con:
+                con.execute("UPDATE radar_snapshots SET payload=json_set(payload,"
+                            "'$.pool_codes',json_array(?))", (CODES[0],))
+            with board.closing(board.open_cache(self.db, self.cfg)) as cache, cache:
+                cache.execute("DELETE FROM minute_pairs")
+            board.pair_minute(self.db, self.cfg, DAY, "10:16")
             _, pair = self.snap(NOW)
             self.assertEqual(pair["paused"], "divergence")
             self.assertFalse(pair["leaders"])

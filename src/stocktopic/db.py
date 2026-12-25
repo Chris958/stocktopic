@@ -912,6 +912,7 @@ class Database:
         self, trade_date: str, quotes: Sequence[Quote],
         limits: dict[str, tuple[float | None, float | None]],
         history: dict[str, list[dict[str, Any]]] | None = None,
+        *, source: str = "local_rt_k_limit",
     ) -> int:
         """Use observed prices and official daily limits when KPL is late/empty.
 
@@ -937,7 +938,8 @@ class Database:
             previous = {
                 row["code"]: dict(row) for row in connection.execute(
                     "SELECT code,limit_up_time,raw_json FROM kpl_events WHERE trade_date=? "
-                    "AND json_extract(raw_json,'$.source')='local_rt_k_limit'",
+                    "AND json_extract(raw_json,'$.source') "
+                    "IN ('local_rt_k_limit','local_board_limit')",
                     (day,),
                 )
             }
@@ -946,7 +948,9 @@ class Database:
                 prior = previous.get(quote.code, {})
                 first = prior.get("limit_up_time") or observed.strftime("%H%M%S")
                 prior_raw = json.loads(prior.get("raw_json") or "{}")
-                basis = prior_raw.get("limit_time_basis") or "first_observed_5m"
+                basis = prior_raw.get("limit_time_basis") or (
+                    "first_observed_1m" if source == "local_board_limit" else "first_observed_5m"
+                )
                 window_start = prior_raw.get("touch_window_start")
                 samples = (history or {}).get(quote.code, [])
                 if not prior and samples:
@@ -963,7 +967,7 @@ class Database:
                     except (KeyError, TypeError, ValueError):
                         pass
                 raw = json.dumps({
-                    "source": "local_rt_k_limit", "qualification": "official_daily_upper_limit",
+                    "source": source, "qualification": "official_daily_upper_limit",
                     "upper_limit": upper, "observed_high": quote.high,
                     "observed_at": observed.isoformat(timespec="seconds"),
                     "limit_time_basis": basis, "touch_window_start": window_start,
@@ -972,7 +976,8 @@ class Database:
                 }, ensure_ascii=False)
                 connection.execute(
                     "DELETE FROM kpl_events WHERE trade_date=? AND code=? AND board_tag<>? "
-                    "AND json_extract(raw_json,'$.source')='local_rt_k_limit'",
+                    "AND json_extract(raw_json,'$.source') "
+                    "IN ('local_rt_k_limit','local_board_limit')",
                     (day, quote.code, board),
                 )
                 connection.execute(
@@ -987,7 +992,8 @@ class Database:
                         realtime_pct_change=excluded.realtime_pct_change,
                         amount=excluded.amount,raw_json=excluded.raw_json,
                         synced_at=excluded.synced_at
-                    WHERE json_extract(kpl_events.raw_json,'$.source')='local_rt_k_limit'
+                    WHERE json_extract(kpl_events.raw_json,'$.source')
+                        IN ('local_rt_k_limit','local_board_limit')
                     """,
                     (day, quote.code, quote.name, board, first, quote.pct_change,
                      quote.pct_change, quote.amount, raw, observed.isoformat(timespec="seconds")),

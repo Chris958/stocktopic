@@ -288,6 +288,21 @@ function renderPanels() {
     : health.latest_quote_run
       ? `最近采集 ${formatDataTime(health.latest_quote_run.started_at)}`
       : marketReason(market.reason);
+  const batch = market.board_pipeline;
+  if (batch && market.realtime_collection_enabled && !coverageMissing) {
+    const labels = {success:'盘中跟踪', processing:'更新中', paused:'已暂停', failed:'处理失败', degraded:'覆盖不足'};
+    const why = {baseline:'等待相邻分钟', expired:'行情过期或跨分钟', limits:'限价覆盖不足',
+      unchanged:'行情无变化', regressed:'成交额回退', frozen:'疑似冻结', waiting:'等待有效批次',
+      quote_coverage:'有效价格不足', source_stale:'源时间过期', pipeline_error:'处理异常'};
+    const route = batch.source === 'dcag_tcp' ? 'TCP · 源时间未核实' :
+      batch.fallback_reason ? 'HTTPS 备援' : batch.source ? 'HTTPS' : '';
+    const good = ['success', 'processing'].includes(batch.status);
+    marketNode.classList.toggle('live', good);
+    marketNode.classList.toggle('warning', !good);
+    marketNode.querySelector('strong').textContent = labels[batch.status] || '等待主板行情';
+    marketNode.querySelector('small').textContent = [batch.slot, route,
+      why[batch.reason] || batch.reason || '每分钟更新'].filter(Boolean).join(' · ');
+  }
   const closeOnly = market.reason === 'rt_k_disabled_by_configuration';
   if (closeOnly) {
     marketNode.querySelector('strong').textContent = '主板全量行情 · 盘后模式';
@@ -689,7 +704,7 @@ function memberRow(member, position, returnLabel, themeId, tracked) {
     .map(item => `${formatDate(item.trade_date)} ${item.status || item.tag || '普通'}`).join(' · ');
   const board = member.board_status || (member.latest_board_tag ? `近期${member.latest_board_tag}` : '—');
   const sequence = member.limit_sequence ? `第${member.limit_sequence}封板` : '';
-  const sampleTime = ['first_observed_5m', 'observed_interval_5m'].includes(member.limit_time_basis);
+  const sampleTime = ['first_observed_1m', 'first_observed_5m', 'observed_interval_5m'].includes(member.limit_time_basis);
   const boardTime = member.limit_time_basis === 'daily_high_time_unknown' ? ''
     : `${sampleTime ? '采样观察 ' : ''}${timeLabel(member.first_limit_time)}`;
   const follow = Number(member.follow_count_30m || 0);

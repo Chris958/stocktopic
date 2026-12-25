@@ -9,6 +9,7 @@ import threading
 import time as elapsed_time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import replace
 from datetime import datetime, time, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -17,6 +18,8 @@ from . import __version__
 from .ai import OpenAIThemeExplainer
 from .anomaly import AnomalyDetector
 from .backtest import PaperTradeTracker
+from .board_pipeline import convert, five_minute_history, usable
+from .board_quotes import read as read_board
 from .board_status import consecutive_boards
 from .config import Settings
 from .data_readiness import DiscoveryDataReadiness
@@ -35,6 +38,7 @@ from .leader_pool import LeaderPool
 from .market_clock import MarketClock
 from .market_cycles import MarketCycleTracker
 from .market_feedback import day_limits, day_prices, latest_boards, price_board
+from .minute_clock import MAX_AGE, minute_slot
 from .providers import TushareClient
 from .scoring import ThemeScorer
 from .theme_directions import DirectionDeferred, ThemeDirectionPool
@@ -857,12 +861,64 @@ class StockTopicService:
         finally:
             self._discovery_inflight.discard("startup_backfill")
 
-    def collect_once(self, now: datetime | None = None) -> dict[str, Any]:
+    def _board_status(self, now, stats, status, reason=""):
+        value = {
+            "at": now.isoformat(timespec="seconds"), "status": status, "reason": reason,
+            "slot": stats.get("slot"), "source": stats.get("source"),
+            "date_verified": stats.get("date_verified", False),
+            "fallback_reason": stats.get("fallback_reason"), "finished": stats.get("finished"),
+        }
+        self.database.set_metadata("board_pipeline", json.dumps(value))
+        return value
+
+    def consume_board(self, now):
+        """Called by the scheduler; never contact an upstream from a dashboard GET."""
+        if not self.settings.board_quotes_enabled or not minute_slot(now):
+            return {"status": "idle"}
+        db = self.database
+        if not db.calendar_status(now.strftime("%Y%m%d")):
+            return {"status": "idle"}
+        try:
+            # Repair missing reference prices even when no previous scan was usable.
+            report = read_board(db, self.settings, now)
+            job = report.get("job") or {}
+            if job.get("state") == "collecting":
+                return {"status": "collecting"}
+            if job.get("accepted", 0) and job["bounded"] < job["accepted"] * 0.98:
+                self.data_readiness.ensure_limits(now.strftime("%Y%m%d"), now)
+            reason = usable(job, now)
+            if reason:
+                return self._board_status(now, job, "paused", reason)
+            key = f"{now.date().isoformat()}-{job['slot']}"
+            if db.get_metadata("last_quote_slot") == key:
+                return {"status": "duplicate_skipped"}
+            batch = read_board(db, self.settings, now, include_rows=True)
+            if batch.get("snapshot") != job or batch.get("job") != job:
+                return {"status": "collecting"}
+            captured = self.clock.normalize(datetime.fromisoformat(job["finished"]))
+            limits = db.daily_limit_map(now.date().isoformat())
+            quotes = convert(batch["rows"], captured, limits)
+            if len(quotes) < max(2000, 0.95 * job["expected"]):
+                return self._board_status(now, job, "paused", "quote_coverage")
+            self._board_status(now, job, "processing")
+            result = self.collect_once(captured, board_quotes=quotes)
+            self._board_status(now, job, result["status"])
+            return result
+        except Exception as exc:
+            logger.warning("Board pipeline paused (%s)", type(exc).__name__)
+            return self._board_status(now, {}, "paused", "pipeline_error")
+
+    def collect_once(self, now: datetime | None = None, *, board_quotes=None) -> dict[str, Any]:
         with self._collector_lock:
             started = self.clock.normalize(now or self.clock.china_now())
             compact = started.strftime("%Y%m%d")
             state = self.clock.state(started, self.database.calendar_status(compact))
-            if not self.settings.tushare_rt_k_enabled:
+            board = board_quotes is not None
+            if board:
+                state = replace(state, slot=minute_slot(started))
+            elif self.settings.board_quotes_enabled:
+                return {"status": "idle", "reason": "board_worker_only"}
+            elif not self.settings.tushare_rt_k_enabled:
                 return {
                     "status": "idle",
                     "reason": "rt_k_disabled_by_configuration",
@@ -878,7 +934,7 @@ class StockTopicService:
 
             run_id = self.database.begin_run("collect_quotes")
             try:
-                raw_quotes = self.provider.realtime_quotes(started)
+                raw_quotes = board_quotes if board else self.provider.realtime_quotes(started)
                 universe = self.database.active_stock_map()
                 supported_quotes = [quote for quote in raw_quotes if quote.code in universe]
                 minimum_coverage = max(2000, int(len(universe) * 0.8))
@@ -938,7 +994,8 @@ class StockTopicService:
 
                 trade_date = started.date().isoformat()
                 self.data_readiness.ensure_limits(compact, started)
-                history = self.database.latest_quote_history(trade_date, depth=2)
+                history = (five_minute_history(self.database, started) if board
+                           else self.database.latest_quote_history(trade_date, depth=2))
                 limits = self.database.daily_limit_map(trade_date)
                 anomalies = []
                 for quote in quotes:
@@ -960,9 +1017,10 @@ class StockTopicService:
                 self.database.save_quotes(quotes, trade_date, state.slot)
                 mainboard_touch_count = self.database.upsert_mainboard_limit_events(
                     compact, quotes, limits, history,
+                    source="local_board_limit" if board else "local_rt_k_limit",
                 )
                 chinext_growth_count = 0  # Kept in service-run schema for old clients.
-                live_pool = self.test_pool.update_realtime(
+                live_pool = {} if board else self.test_pool.update_realtime(
                     quotes,
                     compact,
                     {code: values[0] for code, values in limits.items()},
@@ -977,7 +1035,7 @@ class StockTopicService:
 
                 candidate_ids: list[int] = []
                 discovery_trade_date: str | None = None
-                if started.minute % self.settings.cluster_interval_minutes == 0:
+                if board or started.minute % self.settings.cluster_interval_minutes == 0:
                     kpl_count = self.data_readiness.kpl_for_date(compact, started)
                     if kpl_count >= 0 or mainboard_touch_count or chinext_growth_count:
                         discovery_trade_date = compact
@@ -993,9 +1051,16 @@ class StockTopicService:
                     )
                 except Exception:
                     logger.exception("Leader watchlist refresh failed")
+                    if board:
+                        raise
                 scored_ids = self.scorer.score_confirmed(started)
+                stale = not signal_coverage["mainboard_available"]
+                if board:
+                    current = self.clock.china_now()
+                    stale = (stale or not minute_slot(current)
+                             or not 0 <= (current-started).total_seconds() <= MAX_AGE)
                 self._evaluate_theme_alerts(
-                    started, scored_ids, stale=not signal_coverage["mainboard_available"],
+                    started, scored_ids, stale=stale,
                 )
                 self.database.finish_run(
                     run_id,
@@ -1622,6 +1687,17 @@ class StockTopicService:
     ) -> None:
         if category == "local_observation":
             return
+        if self.settings.board_quotes_enabled and category in OPPORTUNITY_ALERT_CATEGORIES:
+            now = self.clock.china_now()
+            if minute_slot(now) or category == "high_value_opportunity":
+                batch = read_board(self.database, self.settings, now)
+                job = batch.get("job") or {}
+                current = json.loads(self.database.get_metadata("board_pipeline") or "{}")
+                if (usable(job, now) or current.get("status") not in {"processing", "success"}
+                        or current.get("finished") != job.get("finished")):
+                    return
+                source = "TCP，源时间未核实" if not job["date_verified"] else "HTTPS"
+                body += f"\n主板行情 {job['slot']} · {source}"
         alert_id = self.database.create_alert(
             dedupe_key, category, severity, title, body, theme_id, code
         )
@@ -1760,13 +1836,14 @@ class StockTopicService:
                     asyncio.to_thread(self._startup_backfill, now),
                     name="startup-discovery-backfill",
                 )
-            if (
-                self.settings.tushare_rt_k_enabled
-                and state.in_realtime_window
-                and state.slot
-                and now.second < 25
+            board = self.settings.board_quotes_enabled
+            if state.in_realtime_window and (
+                (board and minute_slot(now)) or
+                (not board and self.settings.tushare_rt_k_enabled and state.slot
+                 and now.second < 25)
             ):
-                result = await asyncio.to_thread(self.collect_once, now)
+                work = self.consume_board if board else self.collect_once
+                result = await asyncio.to_thread(work, now)
                 candidate_ids.extend(result.get("candidate_ids", []))
                 discovery_date = result.get("discovery_trade_date")
                 if discovery_date and discovery_date not in self._discovery_inflight:
@@ -1858,10 +1935,18 @@ class StockTopicService:
         state = self.clock.state(now, self.database.calendar_status(compact))
         latest = self.database.latest_run("collect_quotes")
         database_ready = self.database.ping()
-        realtime_enabled = self.settings.tushare_rt_k_enabled and state.in_realtime_window
+        board = self.settings.board_quotes_enabled
+        pipeline = json.loads(self.database.get_metadata("board_pipeline") or "{}") if board else {}
+        realtime_enabled = state.in_realtime_window and (
+            bool(minute_slot(now)) if board else self.settings.tushare_rt_k_enabled
+        )
+        if board and realtime_enabled:
+            when = pipeline.get("finished")
+            if not when or not 0 <= (now-datetime.fromisoformat(when)).total_seconds() <= MAX_AGE:
+                pipeline.update(status="paused", reason=pipeline.get("reason") or "waiting")
         market_reason = (
             state.reason
-            if self.settings.tushare_rt_k_enabled
+            if board or self.settings.tushare_rt_k_enabled
             else "rt_k_disabled_by_configuration"
         )
         kpl_coverage = json.loads(self.database.get_metadata(
@@ -1882,7 +1967,8 @@ class StockTopicService:
             warnings.append("KPL强势股数据为空或不可用；主板覆盖依赖本地行情触板记录，请检查数据源")
         return {
             "status": "ok" if database_ready and not (
-                missing_mainboard and state.in_realtime_window and now.time() >= time(9, 30)
+                (missing_mainboard and state.in_realtime_window and now.time() >= time(9, 30))
+                or (board and realtime_enabled and pipeline.get("status") in {"paused", "failed"})
             ) else "degraded",
             "version": __version__,
             "display_snapshots": self.display.status(),
@@ -1892,6 +1978,7 @@ class StockTopicService:
                 "is_open_day": state.is_open_day,
                 "session": state.session,
                 "realtime_collection_enabled": realtime_enabled,
+                "board_pipeline": pipeline if board else None,
                 "reason": market_reason,
             },
             "universe_count": self.database.active_stock_count(),

@@ -86,6 +86,7 @@ class Settings:
     ccw_overview_enabled: bool = False
     radar_enabled: bool = True
     board_quotes_enabled: bool = False
+    board_fallback_enabled: bool = True
     board_source: str = "eastmoney_https"
     dcag_plan: str = field(default="", repr=False)
 
@@ -135,6 +136,7 @@ class Settings:
             ccw_overview_enabled=_env_bool("CCW_OVERVIEW_ENABLED", False),
             board_source=board_source,
             dcag_plan=os.getenv("STOCKTOPIC_DCAG_PLAN", ""),
+            board_fallback_enabled=_env_bool("STOCKTOPIC_BOARD_FALLBACK", True),
             board_quotes_enabled=_env_bool("STOCKTOPIC_BOARD_QUOTES", False),
             radar_enabled=_env_bool("STOCKTOPIC_RADAR_ENABLED", True),
             db_path=db_path,
@@ -142,6 +144,7 @@ class Settings:
             tushare_mcp_url=mcp_url,
             tushare_rt_k_enabled=(
                 _env_bool("TUSHARE_RT_K_ENABLED", True)
+                and not _env_bool("STOCKTOPIC_BOARD_QUOTES", False)
                 and _env_bool("STOCKTOPIC_RT_K_OPT_IN", False)
             ),
             host=os.getenv("STOCKTOPIC_HOST", "127.0.0.1"),

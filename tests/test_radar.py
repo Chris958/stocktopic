@@ -50,16 +50,16 @@ class RadarTests(unittest.TestCase):
     def test_envelope_and_source_only(self):
         body = {"status_msg": "success", "data": {"date": "2026-12-22",
                 "columns": ["代码"], "rows": [["600001"]]}}
-        self.assertEqual(table_rows(checked(body, "clszt", DAY, NOW)), [{"代码": "600001"}])
+        self.assertEqual(table_rows(checked(body, "fplztyy", DAY, NOW)), [{"代码": "600001"}])
         self.assertEqual(table_rows({"tables": {"pool": {"rows": ROWS}}}), ROWS)
         with self.assertRaisesRegex(CCWError, "adapter_required"):
             table_rows({"rows": [], "source_url": "secret", "python_example": "ignored"})
         with self.assertRaisesRegex(CCWError, "provider_error"):
-            checked({"status_msg": "fake-only", "status_code": 0}, "clszt")
+            checked({"status_msg": "fake-only", "status_code": 0}, "fplztyy")
         for invalid in [{"stale": True}, {"date": "2026-12-21"},
                         {"source_date": "2026-12-21"}, {"updated_at": "2026-12-22 09:25:00"}]:
             with self.assertRaises(CCWError):
-                checked(dict(body, data={**body["data"], **invalid}), "clszt", DAY, NOW)
+                checked(dict(body, data={**body["data"], **invalid}), "fplztyy", DAY, NOW)
 
     def test_no_daily_cap_and_no_http(self):
         with self.assertRaisesRegex(CCWError, "https_required"):
@@ -77,7 +77,7 @@ class RadarTests(unittest.TestCase):
                 self.assertEqual(client.pool(DAY, NOW)[0], ROWS)
                 client.pool(DAY, NOW)
             req = opener.open.call_args.args[0]
-            self.assertTrue(req.full_url.endswith("/clszt/?mode=realtime"))
+            self.assertTrue(req.full_url.endswith("/fplztyy/?mode=realtime"))
             self.assertNotIn("fake-only", req.full_url)
             self.assertEqual(req.get_header("X-api-key"), "fake-only")
             self.assertEqual(opener.open.call_count, 2)
@@ -85,7 +85,7 @@ class RadarTests(unittest.TestCase):
 
     def test_market_first(self):
         invalid = [{"代码": "300001"}, {"代码": "688001"}, {"代码": "600002", "名称": "*ST某"}]
-        data = discover(self.db, DAY, {"clszt": ROWS + ROWS + invalid}, {}, "10:01:00")
+        data = discover(self.db, DAY, {"fplztyy": ROWS + ROWS + invalid}, {}, "10:01:00")
         self.assertEqual(data["pool_size"], 4)
         theme, = data["themes"]
         self.assertEqual((theme["name"], theme["phase"], theme["count"]), ("机器人", "待验证", 4))
@@ -94,7 +94,7 @@ class RadarTests(unittest.TestCase):
         self.assertTrue(theme["members"][0]["verified"])
         with self.db.connect() as con:
             con.execute("DELETE FROM sentiment_inputs WHERE day='20261221'")
-        info = discover(self.db, DAY, {"clszt": ROWS[:3]}, {}, "10:01:00")["themes"][0]
+        info = discover(self.db, DAY, {"fplztyy": ROWS[:3]}, {}, "10:01:00")["themes"][0]
         self.assertIsNone(info["height"])
         self.assertEqual(info["phase"], "早期观察")
 
@@ -104,21 +104,12 @@ class RadarTests(unittest.TestCase):
                                                strict=True))]
         self.assertEqual(hot_snapshot(heat, DAY, "10:01:00"), ({CODES[1]: 2}, "10:00:00"))
 
-    def test_slot_idempotent_and_preserves_prior(self):
-        with patch.object(Client, "pool", return_value=(ROWS, NOW.isoformat())) as pool:
-            tick(self.db, self.provider, self.cfg, NOW)
-            tick(self.db, self.provider, self.cfg, NOW)
-            pool.assert_called_once()
-            self.assertEqual(read(self.db, self.cfg, now=NOW)["state"], "live")
-            pool.side_effect = CCWError("stale")
-            later = NOW + timedelta(minutes=5)
-            tick(self.db, self.provider, self.cfg, later)
-            report = read(self.db, self.cfg, now=later)
-            self.assertEqual(report["state"], "stale")
-            self.assertFalse(report["job"]["ok"])
-            self.assertEqual(report["snapshot"]["pool_size"], 4)
-            tick(self.db, self.provider, self.cfg, NOW.replace(hour=12))
-            self.assertEqual(pool.call_count, 2)
+    def test_no_intraday_requests_for_closing_pool(self):
+        with patch.object(Client, "pool") as pool:
+            for t in (NOW, NOW, NOW + timedelta(minutes=5), NOW.replace(hour=12)):
+                tick(self.db, self.provider, self.cfg, t)
+            pool.assert_not_called()
+            self.assertEqual(read(self.db, self.cfg, now=NOW)["state"], "waiting")
 
     def test_close_no_ccw_or_rt_k(self):
         cfg = replace(self.cfg, ccw_api_key="")
@@ -175,9 +166,9 @@ class RadarTests(unittest.TestCase):
     def test_invalid_secondary_does_not_discard_primary(self):
         data = discover(self.db, DAY, {
             "limit_list_d": [{"ts_code": c, "trade_date": DAY} for c in CODES],
-            "clszt": [dict(ROWS[0], trade_date="20261221")],
+            "fplztyy": [dict(ROWS[0], trade_date="20261221")],
         }, {}, "17:00:00")
-        self.assertEqual(data["rejected"], ["clszt"])
+        self.assertEqual(data["rejected"], ["fplztyy"])
         self.assertEqual(data["pool_size"], 4)
         self.assertEqual(data["matched"], 0)
 

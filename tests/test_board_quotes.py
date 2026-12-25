@@ -200,8 +200,8 @@ class BoardTests(unittest.TestCase):
             for table in ("quote_snapshots", "radar_snapshots", "sentiment_inputs"):
                 self.assertFalse(con.execute(f"SELECT 1 FROM {table}").fetchone())
 
-    def test_tcp_mode_isolated_and_never_live_or_fallback(self):
-        cfg = replace(self.cfg, board_source="dcag_tcp")
+    def test_tcp_mode_with_fallback_disabled(self):
+        cfg = replace(self.cfg, board_source="dcag_tcp", board_fallback_enabled=False)
         rows = [dict(row, f124=None) for row in self.rows]
         with (patch.object(b, "profile") as descriptor, patch.object(b, "pages") as https,
               patch.object(b, "tcp_pages", side_effect=[[rows], CCWError("tcp_timeout")])):

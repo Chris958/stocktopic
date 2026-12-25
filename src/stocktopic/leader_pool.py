@@ -52,7 +52,7 @@ class LeaderPool:
             raw = self.db.get_metadata(STATE_KEY)
             state = json.loads(raw) if raw else {"active": {}}
             if (state.get("at", "") >= at or
-                    state.get("slot") == f"{day}-{MarketClock.five_minute_slot(now)}"):
+                    state.get("slot") == f"{day}-{now.strftime('%H:%M')}"):
                 return
             active = state["active"]
             prices = _live_prices(now, quotes, limits, universe)
@@ -141,7 +141,7 @@ class LeaderPool:
             if coverage and now.time() < time(15):
                 self._select(active, groups, measured, now, history, removed, market_weak)
             snapshot = {"at": at, "trade_date": day, "coverage_complete": coverage,
-                        "slot": f"{day}-{MarketClock.five_minute_slot(now)}", "active": active,
+                        "slot": f"{day}-{now.strftime('%H:%M')}", "active": active,
                         "history_head": history[-1]["id"] if history else state.get("history_head")}
             self._commit(raw, snapshot, history)
 
@@ -285,6 +285,11 @@ class LeaderPool:
             as_of.date() == now.date() and timedelta(0) <= now - as_of <= MAX_SAMPLE_GAP
             and MarketClock.session_name(now) == MarketClock.session_name(as_of)
         )
+        pipeline = json.loads(self.db.get_metadata("board_pipeline") or "{}")
+        if pipeline and pipeline.get("at", "") >= state["at"]:
+            fresh = (fresh and pipeline.get("status") == "success"
+                     and pipeline["finished"] == state["at"]
+                     and now - as_of <= timedelta(seconds=120))
         ready = trading and fresh and state["coverage_complete"]
         items = []
         for stock in state["active"].values():

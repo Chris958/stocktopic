@@ -3,7 +3,7 @@
   const esc = escapeHtml;
   const states = {disabled:'已关闭', waiting:'等待数据', close:'收盘复盘', live:'盘中涨停池',
     unverified:'源时间待核实', stale:'历史快照 · 已停止更新'};
-  const names = {fplztyy:'复盘啦原因', clszt:'财联社涨停', ths_hot:'同花顺热榜', limit_list_d:'Tushare 涨停',
+  const names = {fplztyy:'复盘啦原因', board:'主板行情与当日限价', ths_hot:'同花顺热榜', limit_list_d:'Tushare 涨停',
     sentiment_inputs:'本地收盘', filter:'主板校验'};
   const errors = {http_404:'尚未发布', https_required:'传输协议未获允许',
     tls_error:'TLS 连接失败', invalid_certificate:'证书校验失败', timeout:'超时',
@@ -63,11 +63,11 @@
   const signed = n => n == null ? '—' : (n > 0 ? '+' : '') + esc(n);
   function minutePanel(m) {
     if (!m) return '';
-    const reasons = {limits: '主板限价覆盖不足', divergence: '两个涨停池差异过大',
+    const reasons = {limits: '主板限价覆盖不足', divergence: '主板涨停快照不一致',
       unchanged: '行情无变化', regressed: '成交额回退', frozen: '行情疑似冻结'};
     let html = '<section class="minute-panel"><header><h4>分钟观察 · ' + esc(m.slot) +
       '</h4><small>' + (m.date_verified ? '源时间已核对' : '源时间未核实') + ' · 仅供研究</small></header>' +
-      '<p>财联社 ' + esc(m.cls) + ' 只 · 主板封板 ' + esc(m.board) + ' 只 · 同时出现 ' +
+      '<p>主板封板 ' + esc(m.board) + ' 只 · 有效匹配 ' +
       esc(m.shared) + ' 只</p>';
     if (m.paused) return html + '<p class="radar-warn">' + esc(reasons[m.paused]) +
       '，本分钟暂停评分。</p></section>';
@@ -96,7 +96,7 @@
           (x.gene ? ' · 样本内最高 ' + esc(x.gene) + ' 连板' : '') + '</p></details>';
       }).join('');
     } else {
-      html += '<p>暂未找到双源封板、题材共振且因子齐全的候选。</p>';
+      html += '<p>暂未找到主板封板、题材共振且因子齐全的候选。</p>';
     }
     return html + '<p>连板基因取此前 ' + esc(m.history_days) +
       ' 个本地收盘样本日内至少 4 连板的记录。分数仅用于观察，未经胜率回测。</p></section>';

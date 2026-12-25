@@ -5,14 +5,13 @@ import json
 import zlib
 from datetime import datetime, timedelta
 
-from .board_quotes import pair_minute
 from .ccw_market import read_market, sample
 from .market_clock import MarketClock
 from .minute_clock import MAX_AGE, minute_slot, run_minutes
 from .providers.ccw import REQUESTS_PER_SECOND, CCWError, Client, transport
 from .radar import discover, heat_groups, hot_snapshot
 
-STATUS = "radar_job_v1"
+STATUS = "radar_job_v2"
 RETRYABLE_CLOSE = {
     "http_404", "http_429", "http_500", "http_502", "http_503", "http_504",
     "connection_failed", "timeout", "empty_unverified", "stale",
@@ -98,15 +97,6 @@ def collect(db, provider, client, day, slot, now, watch=None, enrich=False):
             if local:
                 sources = {"sentiment_inputs": local, **sources}
                 status["sentiment_inputs"] = "ok"
-    if client:
-        try:
-            rows, stamp = client.pool(day, now if live else None)
-            sources["clszt"] = rows
-            status["clszt"] = "ok" if stamp or not live else "time_unverified"
-        except CCWError as exc:
-            status["clszt"] = str(exc)
-        except Exception:
-            status["clszt"] = "unavailable"
     if client and not live and enrich:
         try:
             reasons, _ = client.pool(
@@ -138,8 +128,6 @@ def collect(db, provider, client, day, slot, now, watch=None, enrich=False):
         return None, status
     for key in data["rejected"]:
         status[key] = "unverified"
-    if "clszt" in data["rejected"]:
-        stamp = None
     data.update(day=day, slot=slot, captured=now.isoformat(timespec="seconds"),
                 timestamp=stamp, hot_time=hot_time, sources=status)
     return data, status
@@ -149,8 +137,15 @@ def tick(db, provider, cfg, now):
     now = MarketClock.normalize(now)
     active = bool(cfg.ccw_radar_enabled and cfg.ccw_api_key)
     watch = heat_watch(db, provider, now, minute=active)
-    day, slot = target(db, now, active)
+    day, slot = target(db, now, active or cfg.board_quotes_enabled)
     if not day or not slot:
+        return
+    if slot != "close":
+        # The board worker publishes the pool. Never race it with a second producer.
+        key = day + "-" + slot
+        if active and cfg.ccw_overview_enabled and db.get_metadata("overview_slot") != key:
+            db.set_metadata("overview_slot", key)
+            sample(db, Client(cfg, db), day, slot, now)
         return
     state = json.loads(db.get_metadata(STATUS) or "{}")
     identity = [day, slot, active, cfg.ccw_overview_enabled]
@@ -166,7 +161,7 @@ def tick(db, provider, cfg, now):
     if state.get("target") == identity and not changed:
         elapsed = (now - datetime.fromisoformat(state["at"])).total_seconds()
         retry = (today and now.hour < 19 and slot == "close" and active
-                 and any(previous.get(k) in RETRYABLE_CLOSE for k in ("clszt", "fplztyy")))
+                 and previous.get("fplztyy") in RETRYABLE_CLOSE)
         complete = state.get("ok") or state.get("kept_close")
         if (complete and not retry) or elapsed < (1800 if retry else 600):
             return
@@ -179,8 +174,7 @@ def tick(db, provider, cfg, now):
         if existing:
             existing_data = json.loads(existing[0])
             sources = existing_data["sources"]
-            if not active or (sources.get("clszt") == "ok" and (
-                    not cfg.ccw_overview_enabled or sources.get("fplztyy") == "ok")):
+            if not active or not cfg.ccw_overview_enabled or sources.get("fplztyy") == "ok":
                 return
     client = Client(cfg, db) if active else None
     data, health = collect(db, provider, client, day, slot, now, watch, cfg.ccw_overview_enabled)
@@ -188,7 +182,7 @@ def tick(db, provider, cfg, now):
         # A late enrichment request must not erase a previously usable close.
         old = existing_data["sources"]
         if any(old.get(k) == "ok" and health.get(k) != "ok"
-               for k in (existing_data.get("primary"), "clszt", "fplztyy")):
+               for k in (existing_data.get("primary"), "fplztyy")):
             data = None
     if data:
         with db.connect() as con:
@@ -200,10 +194,43 @@ def tick(db, provider, cfg, now):
         "target": identity, "ok": bool(data), "at": now.isoformat(),
         "sources": health, "fplztyy_mode": mode, "kept_close": bool(existing_data and not data),
     }))
-    if client and data and slot != "close" and cfg.board_quotes_enabled:
-        pair_minute(db, cfg, day, slot)
-    if client and slot != "close" and cfg.ccw_overview_enabled:
-        sample(db, client, day, slot, now)
+
+
+def publish_board(db, stats, rows):
+    """One authoritative pool per complete board batch, including a real zero."""
+    day, slot = stats["day"], stats["slot"]
+    finished = datetime.fromisoformat(stats["finished"])
+    source = stats["source"]
+    valid = (stats["bounded"] >= len(rows)*0.98
+             and stats["motion"]["state"] in {"baseline", "moving"}
+             and minute_slot(finished) == slot
+             and (not stats["date_verified"] or
+                  finished.timestamp()-stats["oldest"] <= MAX_AGE))
+    if not valid:
+        db.set_metadata(STATUS, json.dumps({"ok": False, "at": stats["finished"],
+                                           "sources": {"board": "stale"}}))
+        return
+    watch = json.loads(db.get_metadata("radar_heat") or "{}")
+    hot = (watch.get("day"), watch.get("slot")) == (day, slot) and not watch.get("delayed")
+    sealed = [{"ts_code": code, "close": row["price"], "trade_date": day}
+              for code, row in rows.items() if row["limit"] == 1]
+    if sealed:
+        data = discover(db, day, {"board": sealed}, watch.get("ranks", {}) if hot else {},
+                        finished.strftime("%H:%M:%S"))
+    else:
+        data = dict(pool_size=0, pool_codes=[], themes=[], primary="board", matched=0, rejected=[])
+    stamp = (datetime.fromtimestamp(stats["oldest"], finished.tzinfo).isoformat()
+             if stats["date_verified"] else None)
+    data.update(day=day, slot=slot, captured=stats["finished"], timestamp=stamp,
+                hot_time=watch.get("time") if hot else None, board_source=source,
+                sources={"board": "ok" if stamp else "time_unverified"})
+    with db.connect() as con:
+        con.execute("INSERT OR REPLACE INTO radar_snapshots VALUES (?,?,?)",
+                    (day, slot, json.dumps(data, ensure_ascii=False)))
+        con.execute("DELETE FROM radar_snapshots WHERE slot!='close' AND day<?",
+                    ((finished - timedelta(days=30)).strftime("%Y%m%d"),))
+    db.set_metadata(STATUS, json.dumps({"target": [day, slot], "ok": True,
+                                       "at": stats["finished"], "sources": data["sources"]}))
 
 
 def read(db, cfg, day=None, now=None):
@@ -233,7 +260,8 @@ def read(db, cfg, day=None, now=None):
             source_time = MarketClock.normalize(datetime.fromisoformat(stamp))
             source_age = (now - source_time).total_seconds()
             age = max(age, source_age)
-        current = (active and data["day"] == now.strftime("%Y%m%d") and 0 <= age <= MAX_AGE
+        current = (cfg.board_quotes_enabled and data.get("primary") == "board"
+                   and data["day"] == now.strftime("%Y%m%d") and 0 <= age <= MAX_AGE
                    and job.get("ok") and minute_slot(now) is not None)
         state = ("live" if data["timestamp"] else "unverified") if current else "stale"
     heat = json.loads(db.get_metadata("radar_heat") or "{}")

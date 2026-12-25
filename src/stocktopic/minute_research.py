@@ -104,7 +104,7 @@ def candidate(member, row, gene):
 
 
 def research(db, stats, rows, radar, prior, previous):
-    if (radar.get("primary") != "clszt" or not radar.get("pool_codes")
+    if (radar.get("primary") != "board" or not radar.get("pool_codes")
             or (stats["day"], stats["slot"]) != (radar["day"], radar["slot"])):
         return None
     captured = MarketClock.normalize(datetime.fromisoformat(radar["captured"]))
@@ -119,13 +119,13 @@ def research(db, stats, rows, radar, prior, previous):
     state = stats["motion"]["state"]
     result = {"slot": stats["slot"], "day": stats["day"], "finished": stats["finished"],
               "captured": radar["captured"], "source_time": stamp, "shared": len(common),
-              "cls": len(pool), "board": len(sealed), "themes": [], "leaders": [],
+              "board": len(sealed), "themes": [], "leaders": [],
               "date_verified": bool(stamp and stats["date_verified"])}
     if state in {"regressed", "frozen", "unchanged"}:
         return dict(result, paused=state)
     if stats["bounded"] < 0.98*len(rows):
         return dict(result, paused="limits")
-    if len(common) < 0.6*max(len(pool), len(sealed)):
+    if pool != sealed:
         return dict(result, paused="divergence")
     names = {t["name"] for t in radar["themes"]}
     genes, days, date, groups = history(db, stats["day"], names)

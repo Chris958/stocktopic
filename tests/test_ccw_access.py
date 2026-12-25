@@ -59,7 +59,7 @@ def burst(cfg, endpoint):
         client = Client(cfg, Database(cfg.db_path, cfg.archive_dir))
         preflight(cfg)
         for _ in range(6):
-            client.get("clszt", {})
+            client.get("fplztyy", {})
 
 
 class CCWTests(unittest.TestCase):
@@ -120,7 +120,7 @@ class CCWTests(unittest.TestCase):
             factory.return_value.open.side_effect = TimeoutError()
             for _ in range(9):
                 with self.assertRaisesRegex(CCWError, "timeout"):
-                    self.client.get("clszt", {})
+                    self.client.get("fplztyy", {})
             sleep.assert_not_called()
             clock[0] = 101.05
             with self.assertRaisesRegex(CCWError, "timeout"):
@@ -179,7 +179,7 @@ class CCWTests(unittest.TestCase):
                     cfg = replace(self.plain, ccw_base_url=url)
                     preflight(cfg)
                     api = Client(cfg, self.db)
-                    self.assertEqual(api.get("clszt", {})["rows"][0]["code"], 1)
+                    self.assertEqual(api.get("fplztyy", {})["rows"][0]["code"], 1)
                     with self.assertRaisesRegex(CCWError, "redirect_blocked"):
                         api.get("scqx", {})
             finally:
@@ -190,7 +190,7 @@ class CCWTests(unittest.TestCase):
 
     def test_close_delayed_pool_retries_once_per_half_hour(self):
         provider = self.close_fixture()
-        cfg = replace(self.cfg, ccw_overview_enabled=False)
+        cfg = replace(self.cfg, ccw_overview_enabled=True)
         now = NOW.replace(hour=17)
         with patch.object(Client, "pool", side_effect=CCWError("http_404")) as pool:
             for minutes in (0, 15, 30, 40, 120):
@@ -211,7 +211,7 @@ class CCWTests(unittest.TestCase):
         provider = self.close_fixture()
         now = NOW.replace(hour=18)
         rows = [{"代码": "600001", "涨停原因": "机器人"}]
-        with patch.object(Client, "get", side_effect=[{"rows": rows}, CCWError("http_400")]):
+        with patch.object(Client, "get", side_effect=CCWError("http_400")):
             tick(self.db, provider, self.cfg, now)
         job = json.loads(self.db.get_metadata(STATUS))
         job.pop("fplztyy_mode")
@@ -224,10 +224,10 @@ class CCWTests(unittest.TestCase):
             opened.return_value.__enter__.return_value.read.return_value = json.dumps(body).encode()
             for m in (1, 2, 35):
                 tick(self.db, provider, self.cfg, now + timedelta(minutes=m))
-            self.assertEqual(opened.call_count, 2)
+            self.assertEqual(opened.call_count, 1)
             self.assertTrue(opened.call_args.args[0].full_url.endswith("/fplztyy/?mode=realtime"))
         result = read(self.db, self.cfg, now=now)
-        self.assertEqual(result["snapshot"]["sources"]["fplztyy"], "ok")
+        self.assertEqual(result["snapshot"]["sources"]["limit_list_d"], "ok")
         self.assertEqual(result["job"]["fplztyy_mode"], "realtime")
 
     def test_close_rejects_wrong_day_and_checks_history_date(self):
@@ -243,7 +243,7 @@ class CCWTests(unittest.TestCase):
             self.assertEqual(read(self.db, self.cfg, now=now)["job"]["sources"]["fplztyy"],
                              "wrong_date")
             tick(self.db, provider, self.cfg, now + timedelta(minutes=40))
-            self.assertEqual(opened.call_count, 2)
+            self.assertEqual(opened.call_count, 1)
             with self.assertRaisesRegex(CCWError, "wrong_date"):
                 self.client.pool(DAY, key="fplztyy")
             url = opened.call_args.args[0].full_url
@@ -255,13 +255,13 @@ class CCWTests(unittest.TestCase):
             con.execute("INSERT INTO trading_calendar VALUES('20261223',1,?,'')", (DAY,))
         rows = {"rows": [{"代码": "600001"}]}
         with patch.object(Client, "get") as get:
-            get.side_effect = [rows, CCWError("http_400"), rows, rows]
+            get.side_effect = [CCWError("http_400"), rows]
             for hour in (17, 18, 23):
                 tick(self.db, provider, self.cfg, NOW.replace(hour=hour))
-            self.assertEqual(get.call_count, 2)
+            self.assertEqual(get.call_count, 1)
             for hour in (0, 2):
                 tick(self.db, provider, self.cfg, NOW.replace(day=23, hour=hour))
-            self.assertEqual(get.call_count, 4)
+            self.assertEqual(get.call_count, 2)
             self.assertEqual(get.call_args.args,
                              ("fplztyy", {"mode": "history", "date": "2026-12-22"}))
 
@@ -270,14 +270,13 @@ class CCWTests(unittest.TestCase):
         now = NOW.replace(hour=17)
         rows = {"rows": [{"代码": "600001"}]}
         with patch.object(Client, "get") as get:
-            get.side_effect = [rows, CCWError("http_404"), CCWError("timeout"), rows,
-                               rows, rows]
+            get.side_effect = [CCWError("http_404"), CCWError("timeout"), rows]
             for m in (0, 15, 30):
                 tick(self.db, provider, self.cfg, now + timedelta(minutes=m))
-            self.assertEqual(get.call_count, 4)
+            self.assertEqual(get.call_count, 2)
             result = read(self.db, self.cfg, now=now)
-            self.assertTrue(result["job"]["kept_close"])
-            self.assertEqual(result["snapshot"]["sources"]["clszt"], "ok")
+            self.assertEqual(result["job"]["sources"]["fplztyy"], "timeout")
+            self.assertEqual(result["snapshot"]["sources"]["limit_list_d"], "ok")
             tick(self.db, provider, self.cfg, now + timedelta(minutes=60))
             self.assertEqual(read(self.db, self.cfg, now=now)["snapshot"]["sources"]["fplztyy"],
                              "ok")
@@ -307,7 +306,7 @@ class CCWTests(unittest.TestCase):
             self.assertTrue(req.full_url.startswith(VENDOR_HTTPS))
             opened.side_effect = TimeoutError()
             with self.assertRaisesRegex(CCWError, "timeout"):
-                self.client.get("clszt", {})
+                self.client.get("fplztyy", {})
             self.assertEqual(opened.call_count, 2)
             self.assertTrue(opened.call_args.args[0].full_url.startswith(VENDOR_HTTPS))
 
@@ -323,7 +322,7 @@ class CCWTests(unittest.TestCase):
             opened.return_value.__enter__.return_value.read.return_value = (
                 b'{"status_msg":"success","data":{"rows":[{}]}}'
             )
-            self.client.get("clszt", {"mode": "realtime"})
+            self.client.get("fplztyy", {"mode": "realtime"})
             self.client.get("scqx", {"mode": "history"})
             self.assertEqual(opened.call_count, 3)
 
@@ -342,7 +341,7 @@ class CCWTests(unittest.TestCase):
                     {"status_msg": "success", "data": {"debug": TOKEN}}
                 ).encode()
                 with self.assertRaisesRegex(CCWError, "credential_echo"):
-                    self.client.get("clszt", {})
+                    self.client.get("fplztyy", {})
                 self.assertEqual(opened.call_count, 2)
 
     def test_vendor_breadth_and_topics(self):
@@ -362,12 +361,11 @@ class CCWTests(unittest.TestCase):
         with self.db.connect() as con:
             con.execute("INSERT INTO trading_calendar VALUES(?,1,'20261221','')", (DAY,))
         with patch.object(Client, "get") as get:
-            get.side_effect = [CCWError("http_404"),
-                               {"updated_at": NOW.isoformat(), "rows": [BREADTH]},
+            get.side_effect = [{"updated_at": NOW.isoformat(), "rows": [BREADTH]},
                                {"rows": [THEME]}]
             tick(self.db, Mock(), self.cfg, NOW)
             tick(self.db, Mock(), self.cfg, NOW)
-            self.assertEqual([c.args[0] for c in get.call_args_list], ["clszt", "scqx", "tck"])
+            self.assertEqual([c.args[0] for c in get.call_args_list], ["scqx", "tck"])
             result = read_market(self.db, self.cfg, NOW)
             self.assertEqual(result["scqx"]["state"], "live")
             self.assertEqual(result["tck"]["state"], "unverified")
