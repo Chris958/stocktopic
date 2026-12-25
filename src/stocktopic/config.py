@@ -84,6 +84,7 @@ class Settings:
     ccw_backup_enabled: bool = False
     ccw_allow_http: bool = False
     ccw_overview_enabled: bool = False
+    ccw_limit_pool_enabled: bool = False
     radar_enabled: bool = True
     board_quotes_enabled: bool = False
     board_fallback_enabled: bool = True
@@ -133,6 +134,7 @@ class Settings:
             ccw_radar_enabled=_env_bool("CCW_RADAR_ENABLED", False),
             ccw_backup_enabled=_env_bool("CCW_BACKUP_ENABLED", False),
             ccw_allow_http=_env_bool("CCW_ALLOW_HTTP", False),
+            ccw_limit_pool_enabled=_env_bool("CCW_LIMIT_POOL_ENABLED", True),
             ccw_overview_enabled=_env_bool("CCW_OVERVIEW_ENABLED", False),
             board_source=board_source,
             dcag_plan=os.getenv("STOCKTOPIC_DCAG_PLAN", ""),

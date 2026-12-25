@@ -50,6 +50,11 @@ def test_api_auth_and_csrf_guard():
         assert icon.status_code == 200
         assert icon.headers["content-type"] == "image/png"
         assert client.get("/api/v1/dashboard").status_code == 401
+        reasons = "/api/v1/limit-reasons?day=20261222&code=600001.SH"
+        assert client.get(reasons).status_code == 401
+        auth = {"Authorization": "Bearer app-token"}
+        assert client.get(reasons, headers=auth).json()["changes"] == []
+        assert client.get(reasons + "x", headers=auth).status_code == 422
         login = client.post(
             "/api/v1/auth/login",
             json={"username": "admin", "password": "password"},

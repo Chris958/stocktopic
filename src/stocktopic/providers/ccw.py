@@ -17,7 +17,7 @@ from email.utils import parsedate_to_datetime
 from ..http import TLS_CONTEXT
 from ..market_clock import MarketClock
 
-PAGES = {"trade_days", "trade_day", "rx", "m5", "fplztyy", "scqx",
+PAGES = {"trade_days", "trade_day", "rx", "m5", "thszt", "kplzt", "fplztyy", "scqx",
          "jcgsyd", "dcag", "ag", "thsag", "ggdd", "ggwt", "ggjj", "tck"}
 
 

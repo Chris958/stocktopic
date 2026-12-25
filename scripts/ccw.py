@@ -144,6 +144,15 @@ def status(cfg):
     print("已存快照", snap.get("day"), snap.get("slot"), "主池来源", snap.get("primary"),
           "主池数量", snap.get("pool_size"), "题材数", len(snap.get("themes", [])),
           "复盘啦", snap.get("sources", {}).get("fplztyy", "—"))
+    if snap.get("reason_audit"):
+        audit = snap["reason_audit"]
+        print("涨停原因", audit.get("with_reason", "—"), "/", audit.get("sealed", "—"),
+              "备用解析", audit.get("filled", "—"), "价格冲突", audit.get("price_conflicts", "—"),
+              "来源状态", audit.get("status", {}))
+    if "reason_review" in snap:
+        review = snap["reason_review"]
+        print("盘后核对", len(review), "条，原文不同", sum(
+            item["state"] == "different" for item in review))
     board = info.get("board") or {}
     job = board.get("job") or {}
     if board:

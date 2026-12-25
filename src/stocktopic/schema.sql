@@ -444,3 +444,14 @@ CREATE TABLE IF NOT EXISTS ccw_observations (
     day TEXT NOT NULL, slot TEXT NOT NULL, page TEXT NOT NULL, payload TEXT NOT NULL,
     PRIMARY KEY(day, slot, page)
 );
+
+-- Only changes to the reason, never quote ticks. Close-only rows stay separate.
+CREATE TABLE IF NOT EXISTS limit_reason_history (
+    day TEXT NOT NULL,
+    code TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    seen_at TEXT NOT NULL,
+    source TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    PRIMARY KEY (day,code,slot)
+);

@@ -6,15 +6,18 @@ import logging
 import shutil
 import sqlite3
 import zlib
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
 
+from .limit_reasons import reconcile
 from .market_clock import MarketClock
 from .minute_clock import MAX_AGE, minute_slot, previous_slot, run_minutes
 from .minute_research import pulse, research
 from .providers.board import identity, pages, profile, quote, route
 from .providers.ccw import CCWError, Client
 from .providers.dcag_codec import tcp_pages
+from .providers.limit_pool import fetch_pool
 from .radar_sync import publish_board
 
 logger = logging.getLogger(__name__)
@@ -177,7 +180,7 @@ def read_pair(db, cfg, board, radar, now=None):
     return None
 
 
-def tick(db, cfg, now=None):
+def tick(db, cfg, now=None, *, executor=None):
     started = MarketClock.normalize(now or MarketClock.china_now())
     if not cfg.board_quotes_enabled or not active(started):
         return
@@ -206,6 +209,11 @@ def tick(db, cfg, now=None):
         universe = db.active_stock_map()
         if len(universe) < MIN_COUNT:
             raise CCWError("universe_incomplete")
+        extra = None
+        if (executor and cfg.ccw_limit_pool_enabled and cfg.ccw_radar_enabled
+                and cfg.ccw_api_key and cfg.radar_enabled):
+            primary = Future()
+            extra = executor.submit(fetch_pool, Client(cfg, db), day, primary)
         limits = db.daily_limit_map(started.date().isoformat())
 
         def fetch():
@@ -242,8 +250,30 @@ def tick(db, cfg, now=None):
         if old.get("source") != stats["source"]:
             old, prior = {}, {}
         pulse(rows, stats, prior, old)
+        feed = None
+        if extra is not None:
+            try:
+                wait = min(3.0, max(0.0, 57-finished.second))
+                feed = extra.result(timeout=wait)
+            except Exception:
+                extra.cancel()
+                if primary.done():
+                    feed = primary.result()
+                else:
+                    stats["reason_audit"] = {"status": {"thszt": "unavailable"}}
+            finished = MarketClock.normalize(now or MarketClock.china_now())
         stats.update(state="ok", finished=finished.isoformat(timespec="seconds"),
                      elapsed=round((finished-started).total_seconds(), 1))
+        if (feed and finished.date() == started.date() and minute_slot(finished) == slot
+                and stats["bounded"] >= len(rows)*0.98
+                and stats["motion"]["state"] in {"baseline", "moving"}
+                and (not stats["date_verified"]
+                     or finished.timestamp()-stats["oldest"] <= MAX_AGE)):
+            try:
+                reconcile(db, stats, rows, feed)
+            except Exception as exc:
+                logger.warning("Reason enrichment skipped (%s)", type(exc).__name__)
+                stats["reason_audit"] = {"status": {"thszt": "unavailable"}}
         payload = zlib.compress(json.dumps(rows, ensure_ascii=False).encode(), 3)
     except CCWError as exc:
         stats.update(state="failed", error=str(exc))
@@ -309,4 +339,10 @@ def read(db, cfg, now=None, *, include_rows=False):
 async def run_board(service):
     if not service.settings.board_quotes_enabled:
         return
-    await run_minutes(service, lambda: tick(service.database, service.settings), "Board")
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="limit-pool")
+    try:
+        def work():
+            tick(service.database, service.settings, executor=executor)
+        await run_minutes(service, work, "Board")
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)

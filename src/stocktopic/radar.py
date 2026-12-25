@@ -109,6 +109,9 @@ def pool_map(rows, day, universe, limits, until):
                 "opens": row.get("open_times"),
             }
         pool[code]["reasons"].update(labels(row.get("涨停原因")))
+        if detail := row.get("limit_detail"):
+            pool[code]["detail"] = detail
+            pool[code]["reasons"].update(detail["tags"])
     return pool
 
 
@@ -143,6 +146,11 @@ def discover(db, day, sources, hot, until):
                 for field in ("time", "reported", "opens"):
                     if item[field] in ("", None) or (field == "reported" and not item[field]):
                         item[field] = other[field]
+        detail = item.get("detail")
+        if detail:
+            for source in (detail["source"], detail["reason_source"]):
+                if source and source not in item["sources"]:
+                    item["sources"].append(source)
         item["rank"] = hot.get(code)
         item["verified"] = code in confirmed
         item["height"] = confirmed.get(code, item["reported"]) or None
@@ -154,6 +162,8 @@ def discover(db, day, sources, hot, until):
                 local.update(labels(tag["tag"]))
         for name in reasons or local or labels(industry):
             evidence = "涨停原因" if reasons else ("历史关联" if local else "行业")
+            if detail and reasons and detail["reason_source"] != "thszt":
+                evidence = "开盘啦板块"
             groups[name].append(dict(item, evidence=evidence))
 
     def order(stock):
